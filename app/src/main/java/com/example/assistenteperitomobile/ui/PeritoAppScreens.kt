@@ -25,19 +25,25 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -70,6 +76,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -85,6 +92,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -129,7 +138,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -152,6 +160,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -167,6 +176,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -178,6 +188,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -198,6 +209,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -224,7 +237,10 @@ import com.example.assistenteperitomobile.domain.PeritoCategoryDefinition
 import com.example.assistenteperitomobile.domain.PeritoEventCategory
 import com.example.assistenteperitomobile.domain.SystemCalendarInfo
 import com.example.assistenteperitomobile.domain.defaultCategoriesList
+import com.example.assistenteperitomobile.theme.AppSpacing
 import com.example.assistenteperitomobile.theme.LocalPeritoSemanticColors
+import com.example.assistenteperitomobile.theme.opticalTrim
+import com.example.assistenteperitomobile.theme.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -251,14 +267,14 @@ import kotlin.math.sqrt
 // =============================================================================
 fun Modifier.emilPressScale(
     interactionSource: InteractionSource,
-    pressedScale: Float = 0.96f
+    pressedScale: Float = PeritoMotionTokens.PRESS_SCALE
 ): Modifier = composed {
     val context = LocalContext.current
     val isPressed by interactionSource.collectIsPressedAsState()
     val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = if (animationsEnabled) PeritoMotionTokens.snappySpring else snap(),
+        targetValue = if (isPressed && animationsEnabled) pressedScale else 1f,
+        animationSpec = if (animationsEnabled) PeritoMotionTokens.pressTween else snap(),
         label = "emil_press_scale"
     )
     this.graphicsLayer {
@@ -268,33 +284,17 @@ fun Modifier.emilPressScale(
 }
 
 /**
- * 12 Disney Principles + Emil Kowalski Physics: Cartoon Squash-and-Stretch (/emilkowalski-animation).
- * Squashes vertically (scaleY < 1f) and expands horizontally (scaleX > 1f) on press,
- * then overshoots with an elastic cartoon bounce on release on the GPU graphicsLayer.
+ * Uniform GPU press feedback delegated to [emilPressScale] without anisotropic squash distortion.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.cartoonPressSquash(
     interactionSource: InteractionSource,
-    pressedScaleY: Float = 0.92f,
-    squashScaleX: Float = 1.05f
-): Modifier = composed {
-    val context = LocalContext.current
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
-    val scaleY by animateFloatAsState(
-        targetValue = if (isPressed) pressedScaleY else 1f,
-        animationSpec = if (animationsEnabled) PeritoMotionTokens.snappySpring else snap(),
-        label = "cartoon_squash_y"
-    )
-    val scaleX by animateFloatAsState(
-        targetValue = if (isPressed) squashScaleX else 1f,
-        animationSpec = if (animationsEnabled) PeritoMotionTokens.snappySpring else snap(),
-        label = "cartoon_squash_x"
-    )
-    this.graphicsLayer {
-        this.scaleX = scaleX
-        this.scaleY = scaleY
-    }
-}
+    pressedScaleY: Float = PeritoMotionTokens.PRESS_SCALE,
+    squashScaleX: Float = PeritoMotionTokens.PRESS_SCALE
+): Modifier = emilPressScale(
+    interactionSource = interactionSource,
+    pressedScale = PeritoMotionTokens.PRESS_SCALE
+)
 
 // =============================================================================
 // 2. 3D PERSPECTIVE NEURAL ORB & ARCHITECTURAL PRISM (/threejs + davez Palette)
@@ -334,6 +334,14 @@ private val FibonacciSphereNodes: List<Vec3> = buildList {
     }
 }
 
+private class OrbBrushCache {
+    var lastSize: Size = Size.Unspecified
+    var lastPulse: Float = -1f
+    var lastThinking: Boolean? = null
+    var bloomBrush: Brush? = null
+    var coreBrush: Brush? = null
+}
+
 @Composable
 fun Perito3DThinkingOrb(
     isThinking: Boolean,
@@ -341,112 +349,175 @@ fun Perito3DThinkingOrb(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_3d_rotation")
-    val animatedPhase = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 2400,
-                easing = LinearEasing
+    val colorScheme = MaterialTheme.colorScheme
+    val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val (phaseState: State<Float>, pulseState: State<Float>) = if (isThinking && animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "orb_3d_rotation")
+        val animatedPhase = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = 2400,
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
             ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orb_phase"
-    )
-    val animatedPulse = infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 550),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_pulse"
-    )
+            label = "orb_phase"
+        )
+        val animatedPulse = infiniteTransition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_pulse"
+        )
+        animatedPhase to animatedPulse
+    } else {
+        remember { mutableFloatStateOf(0.35f) } to remember { mutableFloatStateOf(1.0f) }
+    }
 
-    // Interactive Touch OrbitControls (/threejs)
-    var userYaw by remember { mutableFloatStateOf(0.35f) }
-    var userPitch by remember { mutableFloatStateOf(-0.28f) }
+    // Interactive Touch OrbitControls with VelocityTracker + Inertia Decay
+    val userYaw = remember { Animatable(0.35f) }
+    val userPitch = remember { Animatable(-0.28f) }
 
-    // Architectural Orb Palette — crisp contrast on both Light & Dark surfaces
-    val orbBordeaux = Color(0xFF4F0B18)
-    val orbBordeauxHover = Color(0xFF6A1628)
-    val orbBordeauxSoft = Color(0xFF7D2A3B)
-    val orbAlabaster = Color(0xFFF8F4F1)
-    val orbTravertine = Color(0xFFEFE7E2)
-    val orbGold = Color(0xFFF5D0A9)
+    // Theme-derived Architectural Orb Palette (zero hardcoded hexes)
+    val isDarkSurface = colorScheme.surface.red < 0.5f
+    val orbBordeaux = if (isDarkSurface) colorScheme.primaryContainer else colorScheme.primary
+    val orbBordeauxHighlight = colorScheme.primary
+    val orbBordeauxSoft = semanticColors.brandSoft
+    val orbCoreShadow = semanticColors.scannerSurface
+    val orbAlabaster = if (isDarkSurface) colorScheme.onPrimaryContainer else colorScheme.onPrimary
+    val orbTravertine = colorScheme.surfaceContainerHigh
+    val orbGold = semanticColors.scannerAccentGold
+    val orbApexCenter = colorScheme.surfaceContainerLowest
+
+    val bloomColors = remember(isThinking, orbBordeaux, orbBordeauxHighlight, orbBordeauxSoft, orbGold) {
+        if (isThinking) {
+            listOf(
+                orbBordeauxHighlight.copy(alpha = 0.48f),
+                orbBordeauxSoft.copy(alpha = 0.28f),
+                orbGold.copy(alpha = 0.14f),
+                Color.Transparent
+            )
+        } else {
+            listOf(
+                orbBordeaux.copy(alpha = 0.28f),
+                orbBordeauxSoft.copy(alpha = 0.14f),
+                Color.Transparent
+            )
+        }
+    }
+    val coreColors = remember(orbBordeauxHighlight, orbBordeaux, orbCoreShadow) {
+        listOf(
+            orbBordeauxHighlight,
+            orbBordeaux,
+            orbCoreShadow
+        )
+    }
+    val brushCache = remember(bloomColors, coreColors) { OrbBrushCache() }
 
     Canvas(
         modifier = modifier
             .size(size)
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    userYaw += dragAmount.x * 0.015f
-                    userPitch = (userPitch + dragAmount.y * 0.015f).coerceIn(-1.2f, 1.2f)
-                }
+            .pointerInput(animationsEnabled) {
+                val velocityTracker = VelocityTracker()
+                var inertiaJob: kotlinx.coroutines.Job? = null
+                detectDragGestures(
+                    onDragStart = {
+                        inertiaJob?.cancel()
+                        velocityTracker.resetTracking()
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        coroutineScope.launch {
+                            userYaw.snapTo(userYaw.value + dragAmount.x * 0.015f)
+                            userPitch.snapTo((userPitch.value + dragAmount.y * 0.015f).coerceIn(-1.2f, 1.2f))
+                        }
+                    },
+                    onDragEnd = {
+                        if (!animationsEnabled) return@detectDragGestures
+                        val velocity = velocityTracker.calculateVelocity()
+                        val yawVel = velocity.x * 0.008f
+                        val pitchVel = velocity.y * 0.008f
+                        inertiaJob = coroutineScope.launch {
+                            launch {
+                                userYaw.animateDecay(
+                                    initialVelocity = yawVel,
+                                    animationSpec = exponentialDecay(frictionMultiplier = 2.4f)
+                                )
+                            }
+                            launch {
+                                userPitch.updateBounds(lowerBound = -1.2f, upperBound = 1.2f)
+                                userPitch.animateDecay(
+                                    initialVelocity = pitchVel,
+                                    animationSpec = exponentialDecay(frictionMultiplier = 2.8f)
+                                )
+                            }
+                        }
+                    }
+                )
             }
             .semantics {
                 contentDescription = if (isThinking) "Nucleo 3D PeritoAI in elaborazione" else "Nucleo 3D PeritoAI pronto"
                 testTag = "perito_3d_thinking_orb"
             }
     ) {
-        val animationsEnabled = PeritoMotionTokens.areAnimationsEnabled(context)
-        val phase = if (isThinking && animationsEnabled) animatedPhase.value else 0.35f
-        val pulse = if (isThinking && animationsEnabled) animatedPulse.value else 1.0f
+        val phase = phaseState.value
+        val pulse = pulseState.value
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val r = (this.size.minDimension / 2f) * 0.84f * pulse
 
-        // 1. Ambient Volumetric Bloom Glow (davez Bordeaux & Warm Champagne)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = if (isThinking) {
-                    listOf(
-                        orbBordeauxHover.copy(alpha = 0.48f),
-                        orbBordeauxSoft.copy(alpha = 0.26f),
-                        orbGold.copy(alpha = 0.14f),
-                        Color.Transparent
-                    )
-                } else {
-                    listOf(
-                        orbBordeaux.copy(alpha = 0.28f),
-                        orbBordeauxSoft.copy(alpha = 0.14f),
-                        Color.Transparent
-                    )
-                },
+        if (brushCache.lastSize != this.size || brushCache.lastPulse != pulse || brushCache.lastThinking != isThinking) {
+            brushCache.bloomBrush = Brush.radialGradient(
+                colors = bloomColors,
                 center = Offset(cx, cy),
                 radius = r * 1.22f
-            ),
-            radius = r * 1.22f,
-            center = Offset(cx, cy)
-        )
-
-        // 2. Deep Imperial Bordeaux 3D Sphere Core (--brand-color #4F0B18 -> #6A1628)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF8C2D40),
-                    orbBordeauxHover,
-                    orbBordeaux,
-                    Color(0xFF2B050C)
-                ),
+            )
+            brushCache.coreBrush = Brush.radialGradient(
+                colors = coreColors,
                 center = Offset(cx - r * 0.25f, cy - r * 0.25f),
                 radius = r * 1.05f
-            ),
-            radius = r * 0.88f,
-            center = Offset(cx, cy)
-        )
+            )
+            brushCache.lastSize = this.size
+            brushCache.lastPulse = pulse
+            brushCache.lastThinking = isThinking
+        }
 
-        val rotY = phase + userYaw
-        val rotX = userPitch + sin(phase) * 0.18f
+        // 1. Ambient Volumetric Bloom Glow
+        brushCache.bloomBrush?.let { bloom ->
+            drawCircle(
+                brush = bloom,
+                radius = r * 1.22f,
+                center = Offset(cx, cy)
+            )
+        }
+
+        // 2. Deep Imperial Bordeaux 3D Sphere Core
+        brushCache.coreBrush?.let { core ->
+            drawCircle(
+                brush = core,
+                radius = r * 0.88f,
+                center = Offset(cx, cy)
+            )
+        }
+
+        val rotY = phase + userYaw.value
+        val rotX = userPitch.value + sin(phase) * 0.18f
         val cosY = cos(rotY)
         val sinY = sin(rotY)
         val cosX = cos(rotX)
         val sinX = sin(rotX)
         val cameraDist = 2.6f
 
-        // 3. Fibonacci Sphere Orbiting Neural Nodes in Alabaster Chalk & Champagne Gold (zero-allocation projection)
+        // 3. Fibonacci Sphere Orbiting Neural Nodes
         val nodeScale = r * 0.72f
         FibonacciSphereNodes.forEachIndexed { idx, node ->
             val x1 = node.x * cosY - node.z * sinY
@@ -471,7 +542,7 @@ fun Perito3DThinkingOrb(
             )
         }
 
-        // 4. 3D Isometric Architectural Blueprint House & Caliper Wireframe (primitive array projection, zero GC)
+        // 4. 3D Isometric Architectural Blueprint House & Caliper Wireframe
         val houseScale = r * 0.56f
         val numVertices = ArchitecturalHouseVertices.size
         val projX = FloatArray(numVertices)
@@ -509,7 +580,7 @@ fun Perito3DThinkingOrb(
             center = Offset(projX[8], projY[8])
         )
         drawCircle(
-            color = Color.White,
+            color = orbApexCenter,
             radius = 1.4.dp.toPx(),
             center = Offset(projX[8], projY[8])
         )
@@ -525,7 +596,7 @@ enum class ModelVisualStatus(val label: String) {
 @Composable
 fun PeritoAiBrandEmblem(
     size: Dp = 40.dp,
-    showOnlineBadge: Boolean = true,
+    showOnlineBadge: Boolean = false,
     modelStatus: ModelVisualStatus = ModelVisualStatus.READY
 ) {
     val semanticColors = LocalPeritoSemanticColors.current
@@ -569,6 +640,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
 
     var showArchiveSheet by rememberSaveable { mutableStateOf(false) }
     var showAiSettingsSheet by rememberSaveable { mutableStateOf(false) }
@@ -747,12 +819,22 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
     }
 
     var agendaBackProgress by remember { mutableFloatStateOf(0f) }
+    val hasOpenSheet = showAttachSheet || showInAppCameraSheet || showArchiveSheet || showAiSettingsSheet
+    PredictiveBackHandler(enabled = hasOpenSheet) { progress: Flow<BackEventCompat> ->
+        try {
+            progress.collect { }
+            when {
+                showAttachSheet -> showAttachSheet = false
+                showInAppCameraSheet -> showInAppCameraSheet = false
+                showArchiveSheet -> showArchiveSheet = false
+                showAiSettingsSheet -> showAiSettingsSheet = false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
     PredictiveBackHandler(
-        enabled = uiState.selectedTab == MainAppTab.AGENDA &&
-            !showArchiveSheet &&
-            !showAiSettingsSheet &&
-            !showInAppCameraSheet &&
-            !showAttachSheet
+        enabled = uiState.selectedTab == MainAppTab.AGENDA && !hasOpenSheet
     ) { progress: Flow<BackEventCompat> ->
         try {
             progress.collect { backEvent ->
@@ -802,14 +884,8 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                 // Toast/Banner di conferma adattivo light/dark
                 AnimatedVisibility(
                     visible = uiState.statusBanner != null,
-                    enter = fadeIn(PeritoMotionTokens.gentleFade) + scaleIn(
-                        initialScale = 0.94f,
-                        animationSpec = PeritoMotionTokens.snappySpring
-                    ),
-                    exit = fadeOut(PeritoMotionTokens.gentleFade) + scaleOut(
-                        targetScale = 0.96f,
-                        animationSpec = PeritoMotionTokens.gentleFade
-                    )
+                    enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+                    exit = PeritoMotionTokens.modalExit(animationsEnabled)
                 ) {
                     uiState.statusBanner?.let { banner ->
                         Surface(
@@ -824,7 +900,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    .padding(start = AppSpacing.Default, end = AppSpacing.Micro, top = AppSpacing.Micro, bottom = AppSpacing.Micro),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -854,19 +930,82 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     }
                 }
 
+                // Banner Undo eliminazione impegno calendario (mostrato solo fuori dalla tab Agenda per evitare duplicati)
+                AnimatedVisibility(
+                    visible = uiState.pendingUndoEvent != null && uiState.selectedTab != MainAppTab.AGENDA,
+                    enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+                    exit = PeritoMotionTokens.modalExit(animationsEnabled)
+                ) {
+                    uiState.pendingUndoEvent?.let { pendingEvent ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = AppSpacing.Default, end = AppSpacing.Micro, top = AppSpacing.Micro, bottom = AppSpacing.Micro),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                            ) {
+                                Text(
+                                    text = "Impegno eliminato: ${pendingEvent.titolo}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val undoInteraction = remember { MutableInteractionSource() }
+                                TextButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        viewModel.undoDeleteCalendarEvent()
+                                    },
+                                    interactionSource = undoInteraction,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .emilPressScale(undoInteraction)
+                                ) {
+                                    Text(
+                                        text = "Ripristina",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        viewModel.dismissPendingUndoEvent()
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Chiudi ripristino",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 AnimatedVisibility(
                     visible = uiState.selectedTab == MainAppTab.CHAT && uiState.easterEggMessage != null,
-                    enter = fadeIn(PeritoMotionTokens.gentleFade) + expandVertically(),
-                    exit = fadeOut(PeritoMotionTokens.gentleFade) + shrinkVertically()
+                    enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+                    exit = PeritoMotionTokens.modalExit(animationsEnabled)
                 ) {
                     uiState.easterEggMessage?.let { message ->
                         Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Micro)
                                 .sharedBounds(
                                     sharedTransitionScope.rememberSharedContentState("easter_egg_banner"),
                                     animatedVisibilityScope = this@AnimatedVisibility
@@ -875,9 +1014,9 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                    .padding(start = AppSpacing.Default, end = AppSpacing.Micro, top = 2.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                             ) {
                                 Text(text = "🤏", style = MaterialTheme.typography.labelMedium)
                                 Text(
@@ -910,8 +1049,8 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                 // Barra compatta non bloccante quando un modello IA si scarica in background
                 AnimatedVisibility(
                     visible = uiState.downloadProgress.isDownloading && !uiState.showFirstRunModelDialog && !showAiSettingsSheet,
-                    enter = fadeIn(PeritoMotionTokens.gentleFade) + expandVertically(),
-                    exit = fadeOut(PeritoMotionTokens.gentleFade) + shrinkVertically()
+                    enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+                    exit = PeritoMotionTokens.modalExit(animationsEnabled)
                 ) {
                     val prog = uiState.downloadProgress
                     val dlMb = String.format(Locale.ITALIAN, "%.1f", prog.downloadedBytes / (1024.0 * 1024.0))
@@ -921,8 +1060,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     val queueBadge = if (prog.totalQueueCount > 1) " (${prog.currentQueueIndex}/${prog.totalQueueCount})" else ""
                     Surface(
                         onClick = { showAiSettingsSheet = true },
-                        color = MaterialTheme.colorScheme.background,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
                             .sharedBounds(
@@ -933,7 +1071,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -949,21 +1087,21 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(AppSpacing.Tight))
                                 Text(
                                     text = "${prog.progressPercent}% ($dlMb/$totMb)",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(AppSpacing.Micro))
                                 TextButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.Reject)
                                         viewModel.cancelModelDownload()
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.heightIn(min = 44.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Pausa", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                                 }
@@ -1051,7 +1189,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     dragHandle = { AppleSheetDragHandle() },
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     ModernAttachmentSheet(
                         onOpenScanner = {
@@ -1084,9 +1222,9 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     onDismissRequest = { showInAppCameraSheet = false },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     sheetGesturesEnabled = false,
-                    dragHandle = { AppleSheetDragHandle(tint = Color.White.copy(alpha = 0.4f)) },
+                    dragHandle = { AppleSheetDragHandle(tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    containerColor = Color(0xFF141110)
+                    containerColor = semanticColors.scannerSurface
                 ) {
                     InAppCameraScannerSheet(
                         onCaptureRealBitmap = { bitmap, preset ->
@@ -1120,7 +1258,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     dragHandle = { AppleSheetDragHandle() },
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     ArchiveFoldersSheetContent(
                         uiState = uiState,
@@ -1149,7 +1287,7 @@ fun AssistentePeritoApp(viewModel: PeritoViewModel) {
                     sheetGesturesEnabled = false,
                     dragHandle = { AppleSheetDragHandle() },
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     AiEngineSettingsSheetContent(
                         uiState = uiState,
@@ -1238,13 +1376,14 @@ fun UnifiedStudioBottomBar(
     modifier: Modifier = Modifier,
     sharedTransitionScope: SharedTransitionScope? = null
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     val isSlashMode = inputFieldValue.text.startsWith("/")
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.50f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         shadowElevation = 2.dp,
         modifier = modifier
@@ -1253,18 +1392,24 @@ fun UnifiedStudioBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             // 1. POPUP SUGGERIMENTI COMANDI SLASH (/)
             AnimatedVisibility(
                 visible = isSlashMode && !isRecordingVoice,
-                enter = fadeIn(PeritoMotionTokens.gentleFade) + expandVertically(
-                    animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
-                ),
-                exit = fadeOut(PeritoMotionTokens.gentleFade) + shrinkVertically(
-                    animationSpec = tween(200, easing = FastOutLinearInEasing)
-                )
+                enter = if (animationsEnabled) {
+                    fadeIn(tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing)) +
+                        expandVertically(animationSpec = PeritoMotionTokens.contentSizeSpring)
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) {
+                    fadeOut(tween(180, easing = PeritoMotionTokens.ModalEasing)) +
+                        shrinkVertically(animationSpec = tween(180, easing = PeritoMotionTokens.ModalEasing))
+                } else {
+                    ExitTransition.None
+                }
             ) {
                 val typedQuery = inputFieldValue.text.removePrefix("/").trim().lowercase(Locale.ITALIAN)
                 val filtered = remember(typedQuery) {
@@ -1319,15 +1464,19 @@ fun UnifiedStudioBottomBar(
             AnimatedContent(
                 targetState = isRecordingVoice,
                 transitionSpec = {
-                    (fadeIn(PeritoMotionTokens.gentleFade) + scaleIn(
-                        initialScale = 0.95f,
-                        animationSpec = PeritoMotionTokens.snappySpring
-                    )).togetherWith(
-                        fadeOut(PeritoMotionTokens.gentleFade) + scaleOut(
-                            targetScale = 0.97f,
-                            animationSpec = PeritoMotionTokens.gentleFade
+                    if (animationsEnabled) {
+                        (fadeIn(tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing)) + scaleIn(
+                            initialScale = PeritoMotionTokens.MODAL_INITIAL_SCALE,
+                            animationSpec = tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing)
+                        )).togetherWith(
+                            fadeOut(tween(180, easing = PeritoMotionTokens.ModalEasing)) + scaleOut(
+                                targetScale = PeritoMotionTokens.MODAL_INITIAL_SCALE,
+                                animationSpec = tween(180, easing = PeritoMotionTokens.ModalEasing)
+                            )
                         )
-                    )
+                    } else {
+                        EnterTransition.None.togetherWith(ExitTransition.None)
+                    }
                 },
                 label = "unified_voice_bar_morph"
             ) { recordingActive ->
@@ -1369,7 +1518,6 @@ fun UnifiedStudioBottomBar(
                                 interactionSource = attachInteraction,
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.60f)),
                                 shadowElevation = 1.dp,
                                 modifier = Modifier
                                     .size(48.dp)
@@ -1382,14 +1530,23 @@ fun UnifiedStudioBottomBar(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = "Azioni e allegati",
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(AppSpacing.Tight))
+
+                            val submitCurrentText = {
+                                val toSend = inputFieldValue.text.trim()
+                                if (toSend.isNotEmpty()) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    onInputFieldValueChange(TextFieldValue(""))
+                                    onSendMessage(toSend)
+                                }
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -1397,11 +1554,6 @@ fun UnifiedStudioBottomBar(
                                     .heightIn(min = 48.dp, max = 110.dp)
                                     .clip(RoundedCornerShape(24.dp))
                                     .background(MaterialTheme.colorScheme.surface)
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                                        RoundedCornerShape(24.dp)
-                                    )
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
@@ -1427,6 +1579,8 @@ fun UnifiedStudioBottomBar(
                                         letterSpacing = (-0.2).sp
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = { submitCurrentText() }),
                                     maxLines = 4,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1435,19 +1589,14 @@ fun UnifiedStudioBottomBar(
                                 )
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(AppSpacing.Tight))
 
                             val hasText = inputFieldValue.text.isNotBlank()
                             val sendInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 onClick = {
                                     if (hasText) {
-                                        val toSend = inputFieldValue.text.trim()
-                                        if (toSend.isNotEmpty()) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                            onInputFieldValueChange(TextFieldValue(""))
-                                            onSendMessage(toSend)
-                                        }
+                                        submitCurrentText()
                                     } else {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onRecordingVoiceChange(true)
@@ -1469,29 +1618,35 @@ fun UnifiedStudioBottomBar(
                                     AnimatedContent(
                                         targetState = hasText,
                                         transitionSpec = {
-                                            (scaleIn(
-                                                initialScale = 0.84f,
-                                                animationSpec = PeritoMotionTokens.snappySpring
-                                            ) + fadeIn(PeritoMotionTokens.gentleFade)).togetherWith(
-                                                scaleOut(
-                                                    targetScale = 0.84f,
-                                                    animationSpec = PeritoMotionTokens.gentleFade
-                                                ) + fadeOut(PeritoMotionTokens.gentleFade)
-                                            )
+                                            if (animationsEnabled) {
+                                                (scaleIn(
+                                                    initialScale = PeritoMotionTokens.MODAL_INITIAL_SCALE,
+                                                    animationSpec = PeritoMotionTokens.snappySpring
+                                                ) + fadeIn(PeritoMotionTokens.gentleFade)).togetherWith(
+                                                    scaleOut(
+                                                        targetScale = PeritoMotionTokens.MODAL_INITIAL_SCALE,
+                                                        animationSpec = PeritoMotionTokens.gentleFade
+                                                    ) + fadeOut(PeritoMotionTokens.gentleFade)
+                                                )
+                                            } else {
+                                                EnterTransition.None.togetherWith(ExitTransition.None)
+                                            }
                                         },
                                         label = "mic_send_morph"
                                     ) { showSend ->
                                         if (showSend) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Invia",
+                                                contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(20.dp)
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .offset(x = 1.dp, y = (-1).dp)
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Default.Mic,
-                                                contentDescription = "Registra Nota Vocale In-App",
+                                                contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onPrimary,
                                                 modifier = Modifier.size(22.dp)
                                             )
@@ -1526,11 +1681,13 @@ fun LiquidFluidTabDock(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val chatTabInteraction = remember { MutableInteractionSource() }
+    val agendaTabInteraction = remember { MutableInteractionSource() }
 
     SingleChoiceSegmentedButtonRow(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
     ) {
         SegmentedButton(
             selected = selectedTab == MainAppTab.CHAT,
@@ -1538,14 +1695,18 @@ fun LiquidFluidTabDock(
                 haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 onSelectTab(MainAppTab.CHAT)
             },
+            interactionSource = chatTabInteraction,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .emilPressScale(chatTabInteraction),
             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
             colors = SegmentedButtonDefaults.colors(
                 activeContainerColor = MaterialTheme.colorScheme.surface,
                 activeContentColor = MaterialTheme.colorScheme.primary,
                 inactiveContainerColor = Color.Transparent,
                 inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                activeBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.50f),
-                inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                activeBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
             ),
             icon = {
                 Icon(
@@ -1572,14 +1733,18 @@ fun LiquidFluidTabDock(
                 haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 onSelectTab(MainAppTab.AGENDA)
             },
+            interactionSource = agendaTabInteraction,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .emilPressScale(agendaTabInteraction),
             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
             colors = SegmentedButtonDefaults.colors(
                 activeContainerColor = MaterialTheme.colorScheme.surface,
                 activeContentColor = MaterialTheme.colorScheme.primary,
                 inactiveContainerColor = Color.Transparent,
                 inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                activeBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.50f),
-                inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                activeBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                inactiveBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
             ),
             icon = {
                 Icon(
@@ -1617,7 +1782,7 @@ fun LiquidFluidTabDock(
                             ) {
                                 Text(
                                     text = if (agendaCount > 99) "99+" else agendaCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
+                                    style = MaterialTheme.typography.labelSmall.tabular().copy(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp
                                     ),
@@ -1655,10 +1820,17 @@ fun PeritoStudioTopBar(
     onRequestCalendarPerm: () -> Unit,
     onClearChat: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
-    var showConfirmClear by remember { mutableStateOf(false) }
-    var showFascicoloMenu by remember { mutableStateOf(false) }
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+    var showConfirmClear by rememberSaveable { mutableStateOf(false) }
+    var showFascicoloMenu by rememberSaveable { mutableStateOf(false) }
+    val fascicoloChevronRotation by animateFloatAsState(
+        targetValue = if (showFascicoloMenu) 180f else 0f,
+        animationSpec = if (animationsEnabled) PeritoMotionTokens.snappySpring else snap(),
+        label = "top_bar_fascicolo_chevron"
+    )
 
     val activeFascicolo = remember(fascicoli, activeFascicoloId) {
         fascicoli.find { it.id == activeFascicoloId }
@@ -1694,17 +1866,21 @@ fun PeritoStudioTopBar(
                         haptic.performHapticFeedback(HapticFeedbackType.Reject)
                         showConfirmClear = false
                         onClearChat()
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Svuota Chat", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmClear = false }) {
+                TextButton(
+                    onClick = { showConfirmClear = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Annulla", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(20.dp)
         )
     }
@@ -1718,66 +1894,59 @@ fun PeritoStudioTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 62.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .heightIn(min = 64.dp)
+                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            PeritoAiBrandEmblem(size = 42.dp, showOnlineBadge = true, modelStatus = modelStatus)
+            PeritoAiBrandEmblem(size = 42.dp, showOnlineBadge = false, modelStatus = modelStatus)
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(AppSpacing.Tight))
 
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "PeritoAI",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = semanticColors.brandSoft,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.rd_logo_colore),
-                                contentDescription = "Monogramma Studio",
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = studioTitle.uppercase().take(14),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "PeritoAI",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 val modelStatusLabel = when (modelStatus) {
                     ModelVisualStatus.READY -> "Modello pronto"
                     ModelVisualStatus.DOWNLOADING -> "Download modello in corso..."
                     ModelVisualStatus.NOT_CONFIGURED -> "Modello non configurato"
                 }
-                Text(
-                    text = if (isProcessing) "✨ Elaborazione IA in corso..." else "$studioTitle • $modelStatusLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (isProcessing) {
+                    Text(
+                        text = "✨ Elaborazione IA in corso...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = studioTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = " • $modelStatusLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             if (!hasCalendarPermission) {
@@ -1791,19 +1960,20 @@ fun PeritoStudioTopBar(
                     shape = CircleShape,
                     color = semanticColors.warningSoft,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .emilPressScale(calInteraction)
+                        .semantics { contentDescription = "Collega Calendario" }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.CalendarMonth,
-                            contentDescription = "Collega Calendario",
-                            tint = semanticColors.warning,
+                            contentDescription = null,
+                            tint = semanticColors.onWarningSoft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(AppSpacing.Micro))
             }
 
             val modInteraction = remember { MutableInteractionSource() }
@@ -1815,9 +1985,8 @@ fun PeritoStudioTopBar(
                 interactionSource = modInteraction,
                 shape = RoundedCornerShape(14.dp),
                 color = semanticColors.brandSoft,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .emilPressScale(modInteraction)
                     .semantics {
                         contentDescription = "Parametri e Modelli IA"
@@ -1827,14 +1996,14 @@ fun PeritoStudioTopBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Tune,
-                        contentDescription = "Parametri e Modelli IA",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(AppSpacing.Micro))
             val arcInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = {
@@ -1844,9 +2013,8 @@ fun PeritoStudioTopBar(
                 interactionSource = arcInteraction,
                 shape = RoundedCornerShape(14.dp),
                 color = semanticColors.brandSoft,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .emilPressScale(arcInteraction)
                     .semantics {
                         contentDescription = "Archivio Documentale"
@@ -1856,7 +2024,7 @@ fun PeritoStudioTopBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Folder,
-                        contentDescription = "Archivio Documentale",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1866,7 +2034,7 @@ fun PeritoStudioTopBar(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(2.dp)
+                                .padding(3.dp)
                                 .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                         ) {
                             Box(
@@ -1875,7 +2043,7 @@ fun PeritoStudioTopBar(
                             ) {
                                 Text(
                                     text = if (archivedCount > 99) "99+" else archivedCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
+                                    style = MaterialTheme.typography.labelSmall.tabular().copy(
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
@@ -1888,7 +2056,7 @@ fun PeritoStudioTopBar(
             }
 
             if (onClearChat != null) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(AppSpacing.Micro))
                 val clearInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = {
@@ -1898,9 +2066,8 @@ fun PeritoStudioTopBar(
                     interactionSource = clearInteraction,
                     shape = RoundedCornerShape(14.dp),
                     color = semanticColors.brandSoft,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .emilPressScale(clearInteraction)
                         .semantics {
                             contentDescription = "Svuota Chat"
@@ -1909,7 +2076,7 @@ fun PeritoStudioTopBar(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Svuota Chat",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1923,7 +2090,7 @@ fun PeritoStudioTopBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+                    .padding(start = AppSpacing.Default, end = AppSpacing.Default, bottom = AppSpacing.Tight)
             ) {
                 val chipInteraction = remember { MutableInteractionSource() }
                 Surface(
@@ -1933,20 +2100,16 @@ fun PeritoStudioTopBar(
                     },
                     interactionSource = chipInteraction,
                     shape = RoundedCornerShape(50),
-                    color = if (activeFascicolo != null) semanticColors.brandSoft else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        0.8.dp,
-                        if (activeFascicolo != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline
-                    ),
+                    color = if (activeFascicolo != null) semanticColors.brandSoft else MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .emilPressScale(chipInteraction)
                         .semantics { testTag = "top_bar_active_fascicolo_chip" }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Folder,
@@ -1964,14 +2127,16 @@ fun PeritoStudioTopBar(
                             fontWeight = if (activeFascicolo != null) FontWeight.Bold else FontWeight.Medium,
                             color = if (activeFascicolo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            overflow = TextOverflow.MiddleEllipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = "Cambia commessa attiva",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = fascicoloChevronRotation }
                         )
                     }
                 }
@@ -2013,7 +2178,7 @@ fun PeritoStudioTopBar(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.MiddleEllipsis
                                     )
                                     Text(
                                         text = fascicolo.cliente,
@@ -2043,8 +2208,6 @@ fun PeritoStudioTopBar(
                 }
             }
         }
-
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
     }
 }
 
@@ -2055,88 +2218,98 @@ fun PeritoStudioTopBar(
 @Composable
 fun PeritoInteractiveHeroHeader(
     isProcessing: Boolean,
-    isReasoningReady: Boolean,
+    @Suppress("UNUSED_PARAMETER") isReasoningReady: Boolean,
     onSendOggi: () -> Unit,
     onPrefillSearch: () -> Unit,
     onPrefillDelete: () -> Unit
 ) {
-    val semanticColors = LocalPeritoSemanticColors.current
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+
+    // Stagger d'ingresso con pausa su H1 (gated da animationsEnabled)
+    val headerProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+    val tilesProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+    LaunchedEffect(animationsEnabled) {
+        if (animationsEnabled) {
+            headerProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing)
+            )
+            delay(60L)
+            tilesProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing)
+            )
+        } else {
+            headerProgress.snapTo(1f)
+            tilesProgress.snapTo(1f)
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                )
-            )
-        ),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .semantics { testTag = "perito_welcome_hero_card" }
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(AppSpacing.Default),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.Default)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                modifier = Modifier.graphicsLayer {
+                    val p = headerProgress.value
+                    val s = PeritoMotionTokens.MODAL_INITIAL_SCALE + (1f - PeritoMotionTokens.MODAL_INITIAL_SCALE) * p
+                    alpha = p
+                    scaleX = s
+                    scaleY = s
+                }
             ) {
                 Perito3DThinkingOrb(
                     isThinking = isProcessing,
                     size = 54.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Studio Peritale & Rilievi",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (isReasoningReady) semanticColors.successSoft else semanticColors.warningSoft
-                        ) {
-                            Text(
-                                text = if (isReasoningReady) "Qwen 3.5 Attivo" else "Modello Richiesto",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isReasoningReady) semanticColors.success else semanticColors.warning,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Studio Peritale & Rilievi",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(AppSpacing.Micro))
                     Text(
                         text = "Il rigore delle misure e l'IA locale: registra note vocali, scansiona atti o smista nelle 6 cartelle.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.graphicsLayer { alpha = tilesProgress.value }
                     )
                 }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val p = tilesProgress.value
+                        val s = PeritoMotionTokens.MODAL_INITIAL_SCALE + (1f - PeritoMotionTokens.MODAL_INITIAL_SCALE) * p
+                        alpha = p
+                        scaleX = s
+                        scaleY = s
+                    },
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 HeroActionBentoCard(
                     icon = Icons.Default.CalendarMonth,
                     title = "/oggi",
                     subtitle = "Impegni",
+                    isPrimary = true,
                     modifier = Modifier.weight(1f),
                     onClick = onSendOggi
                 )
@@ -2144,6 +2317,7 @@ fun PeritoInteractiveHeroHeader(
                     icon = Icons.Default.Search,
                     title = "/cerca",
                     subtitle = "Fascicoli",
+                    isPrimary = false,
                     modifier = Modifier.weight(1f),
                     onClick = onPrefillSearch
                 )
@@ -2151,6 +2325,7 @@ fun PeritoInteractiveHeroHeader(
                     icon = Icons.Default.DeleteOutline,
                     title = "/elimina",
                     subtitle = "Rimuovi",
+                    isPrimary = false,
                     modifier = Modifier.weight(1f),
                     onClick = onPrefillDelete
                 )
@@ -2164,20 +2339,38 @@ private fun HeroActionBentoCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    isPrimary: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
 
-    val iconBounce by animateFloatAsState(
-        targetValue = if (isPressed) 0.84f else 1.0f,
-        animationSpec = if (animationsEnabled) PeritoMotionTokens.snappySpring else snap(),
-        label = "bento_icon_bounce"
-    )
+    val containerColor = if (isPrimary) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val titleColor = if (isPrimary) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val subtitleColor = if (isPrimary) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.86f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val iconContainerColor = if (isPrimary) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val iconTint = if (isPrimary) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
 
     Surface(
         onClick = {
@@ -2186,46 +2379,42 @@ private fun HeroActionBentoCard(
         },
         interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.emilPressScale(interactionSource, pressedScale = 0.95f)
+        color = containerColor,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .emilPressScale(interactionSource)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                    .graphicsLayer {
-                        scaleX = iconBounce
-                        scaleY = iconBounce
-                    },
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(iconContainerColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(15.dp)
+                    tint = iconTint,
+                    modifier = Modifier.size(16.dp)
                 )
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = (-0.2).sp),
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = subtitleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2245,16 +2434,22 @@ fun AgenticThinkingBubble(
 ) {
     val context = LocalContext.current
     val semanticColors = LocalPeritoSemanticColors.current
-    val infiniteTransition = rememberInfiniteTransition(label = "thinking_orb_breathe")
-    val breathePhase = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "breathe_phase"
-    )
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+
+    val breathePhase: State<Float> = if (animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "thinking_orb_breathe")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "breathe_phase"
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
 
     Surface(
         shape = RoundedCornerShape(
@@ -2264,19 +2459,12 @@ fun AgenticThinkingBubble(
             bottomEnd = 22.dp
         ),
         color = semanticColors.brandSoft,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
         modifier = Modifier
             .widthIn(min = 180.dp, max = 330.dp)
-            .graphicsLayer {
-                val animationsEnabled = PeritoMotionTokens.areAnimationsEnabled(context)
-                val phase = if (animationsEnabled) breathePhase.value else 0f
-                scaleX = 1f + sin(phase) * 0.025f
-                scaleY = 1f - sin(phase) * 0.025f
-            }
             .semantics { testTag = "agentic_thinking_bubble" }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2288,11 +2476,19 @@ fun AgenticThinkingBubble(
                     )
                 }
             } else Modifier
-            Perito3DThinkingOrb(isThinking = true, size = 32.dp, modifier = orbModifier)
+            Box(
+                modifier = orbModifier.graphicsLayer {
+                    val phase = if (animationsEnabled) breathePhase.value else 0f
+                    scaleX = 1f + sin(phase) * 0.025f
+                    scaleY = 1f - sin(phase) * 0.025f
+                }
+            ) {
+                Perito3DThinkingOrb(isThinking = true, size = 32.dp)
+            }
             Text(
                 text = label.ifBlank { "🧠 Qwen 3.5 2B (Q4_K_M) • Analisi in corso..." },
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -2317,6 +2513,7 @@ fun PeritoStudioChatScreen(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
 
     val showScrollToBottom by remember {
         derivedStateOf { listState.canScrollForward }
@@ -2377,20 +2574,18 @@ fun PeritoStudioChatScreen(
 
             items(uiState.messages, key = { it.id }) { msg ->
                 Box(
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = spring(
-                            dampingRatio = 0.62f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        placementSpec = spring(
-                            dampingRatio = 0.72f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        fadeOutSpec = spring(
-                            dampingRatio = 0.65f,
-                            stiffness = Spring.StiffnessMedium
+                    modifier = if (animationsEnabled) {
+                        Modifier.animateItem(
+                            fadeInSpec = tween(PeritoMotionTokens.MODAL_ENTER_MS, easing = PeritoMotionTokens.ModalEasing),
+                            placementSpec = spring(
+                                dampingRatio = 0.86f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            fadeOutSpec = tween(180, easing = PeritoMotionTokens.ModalEasing)
                         )
-                    )
+                    } else {
+                        Modifier
+                    }
                 ) {
                     PeritoStudioMessageBubble(
                         message = msg,
@@ -2420,14 +2615,8 @@ fun PeritoStudioChatScreen(
             item(key = "thinking_orb_bubble") {
                 AnimatedVisibility(
                     visible = uiState.isProcessing,
-                    enter = fadeIn(PeritoMotionTokens.gentleFade) + scaleIn(
-                        initialScale = 0.92f,
-                        animationSpec = PeritoMotionTokens.snappySpring
-                    ),
-                    exit = fadeOut(PeritoMotionTokens.gentleFade) + scaleOut(
-                        targetScale = 0.92f,
-                        animationSpec = PeritoMotionTokens.gentleFade
-                    )
+                    enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+                    exit = PeritoMotionTokens.modalExit(animationsEnabled)
                 ) {
                     AgenticThinkingBubble(
                         label = uiState.processingLabel,
@@ -2440,18 +2629,13 @@ fun PeritoStudioChatScreen(
 
         AnimatedVisibility(
             visible = showScrollToBottom,
-            enter = fadeIn(PeritoMotionTokens.gentleFade) + scaleIn(
-                initialScale = 0.86f,
-                animationSpec = PeritoMotionTokens.snappySpring
-            ),
-            exit = fadeOut(PeritoMotionTokens.gentleFade) + scaleOut(
-                targetScale = 0.86f,
-                animationSpec = PeritoMotionTokens.gentleFade
-            ),
+            enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+            exit = PeritoMotionTokens.modalExit(animationsEnabled),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 12.dp)
+                .padding(end = AppSpacing.Default, bottom = AppSpacing.Tight)
         ) {
+            val scrollFabInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -2460,16 +2644,19 @@ fun PeritoStudioChatScreen(
                         listState.animateScrollToItem(totalItems - 1, scrollOffset = 10_000)
                     }
                 },
+                interactionSource = scrollFabInteraction,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shadowElevation = 4.dp,
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .emilPressScale(scrollFabInteraction)
+                    .semantics { contentDescription = "Scorri in fondo" }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Scorri in fondo",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -2494,9 +2681,8 @@ fun SlashCommandsPopupCard(
 
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 4.dp,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 280.dp)
@@ -2505,13 +2691,13 @@ fun SlashCommandsPopupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = AppSpacing.Default, end = AppSpacing.Micro, top = AppSpacing.Micro, bottom = AppSpacing.Micro),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text("⚡", fontSize = 14.sp)
@@ -2527,7 +2713,7 @@ fun SlashCommandsPopupCard(
                     if (typedQuery.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                            color = semanticColors.brandSoft
                         ) {
                             Text(
                                 text = "/$typedQuery",
@@ -2552,34 +2738,37 @@ fun SlashCommandsPopupCard(
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-
             if (commands.isEmpty()) {
                 PeritoEmptyErrorState(
                     icon = Icons.Default.Search,
                     title = "Nessun comando trovato",
-                    subtitle = "Nessun comando per \"/$typedQuery\". Prova /orario, /sposta, /oggi, /fissa o /cerca.",
+                    subtitle = "Nessun comando per “/$typedQuery”. Prova /orario, /sposta, /oggi, /fissa o /cerca.",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp)
+                        .padding(AppSpacing.Default)
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    contentPadding = PaddingValues(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                 ) {
                     items(commands, key = { it.command }) { cmd ->
+                        val rowInteraction = remember { MutableInteractionSource() }
                         Surface(
                             onClick = { onSelectCommand(cmd) },
+                            interactionSource = rowInteraction,
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxWidth()
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .emilPressScale(rowInteraction)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    .padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -2592,8 +2781,7 @@ fun SlashCommandsPopupCard(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(RoundedCornerShape(9.dp))
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                                            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), RoundedCornerShape(9.dp)),
+                                            .background(semanticColors.brandSoft),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(cmd.iconEmoji, fontSize = 17.sp)
@@ -2640,20 +2828,29 @@ fun SlashCommandsPopupCard(
                                 }
 
                                 if (cmd.isDirectAction) {
+                                    val directInteraction = remember { MutableInteractionSource() }
                                     Surface(
                                         onClick = { onExecuteDirectCommand(cmd) },
-                                        shape = RoundedCornerShape(8.dp),
+                                        interactionSource = directInteraction,
+                                        shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(start = 6.dp)
+                                        modifier = Modifier
+                                            .padding(start = AppSpacing.Tight)
+                                            .heightIn(min = 48.dp)
+                                            .emilPressScale(directInteraction)
                                     ) {
-                                        Text(
-                                            text = "Esegui ⚡",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Esegui ⚡",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
                                     }
                                 } else {
                                     Text(
@@ -2662,7 +2859,7 @@ fun SlashCommandsPopupCard(
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 11.sp,
-                                        modifier = Modifier.padding(start = 6.dp, end = 2.dp)
+                                        modifier = Modifier.padding(start = AppSpacing.Tight, end = 2.dp)
                                     )
                                 }
                             }
@@ -2811,10 +3008,10 @@ fun ModernAttachmentSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 520.dp)
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)
                 .semantics { testTag = "modern_attachment_sheet" },
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.Default)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2823,7 +3020,7 @@ fun ModernAttachmentSheet(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp)
+                        .padding(end = AppSpacing.Tight)
                 ) {
                     Text(
                         text = "Allega o Scansiona",
@@ -2857,16 +3054,16 @@ fun ModernAttachmentSheet(
                     },
                     interactionSource = closeInteraction,
                     shape = CircleShape,
-                    color = semanticColors.secondaryGroupedBg,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier
                         .size(48.dp)
-                        .emilPressScale(closeInteraction, pressedScale = 0.90f)
+                        .emilPressScale(closeInteraction)
                         .semantics { contentDescription = "Chiudi finestra allegati" }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Chiudi",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
@@ -2876,7 +3073,7 @@ fun ModernAttachmentSheet(
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val isCompact = maxWidth < 340.dp
-                val tileSpacing = if (isCompact) 8.dp else 12.dp
+                val tileSpacing = if (isCompact) AppSpacing.Tight else AppSpacing.Default
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -2890,7 +3087,7 @@ fun ModernAttachmentSheet(
                             emoji = "📸",
                             title = "Scanner 3D",
                             subtitle = "Foto & OCR Live",
-                            tintColor = MaterialTheme.colorScheme.primary,
+                            tintColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             bgColor = semanticColors.brandSoft,
                             modifier = Modifier.weight(1f),
                             onClick = onOpenScanner
@@ -2899,7 +3096,7 @@ fun ModernAttachmentSheet(
                             emoji = "📄",
                             title = "File & .p7m",
                             subtitle = "Importa da Telefono",
-                            tintColor = MaterialTheme.colorScheme.tertiary,
+                            tintColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             bgColor = MaterialTheme.colorScheme.tertiaryContainer,
                             modifier = Modifier.weight(1f),
                             onClick = onPickSystemFile
@@ -2913,7 +3110,7 @@ fun ModernAttachmentSheet(
                             emoji = "🎙️",
                             title = "Nota Vocale",
                             subtitle = "Voce & Trascrizione",
-                            tintColor = semanticColors.success,
+                            tintColor = semanticColors.onSuccessSoft,
                             bgColor = semanticColors.successSoft,
                             modifier = Modifier.weight(1f),
                             onClick = onStartVoiceNote
@@ -2922,7 +3119,7 @@ fun ModernAttachmentSheet(
                             emoji = "📂",
                             title = "6 Cartelle",
                             subtitle = "Archivio & Perizie",
-                            tintColor = semanticColors.warning,
+                            tintColor = semanticColors.onWarningSoft,
                             bgColor = semanticColors.warningSoft,
                             modifier = Modifier.weight(1f),
                             onClick = onOpenFolders
@@ -2931,7 +3128,7 @@ fun ModernAttachmentSheet(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(AppSpacing.Tight))
         }
     }
 }
@@ -2957,9 +3154,9 @@ private fun SquircleAttachmentTile(
         interactionSource = interaction,
         shape = RoundedCornerShape(18.dp),
         color = bgColor,
-        border = BorderStroke(0.8.dp, tintColor.copy(alpha = 0.22f)),
-        shadowElevation = 0.5.dp,
-        modifier = modifier.emilPressScale(interaction, pressedScale = 0.95f)
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .emilPressScale(interaction)
     ) {
         Row(
             modifier = Modifier
@@ -2972,8 +3169,7 @@ private fun SquircleAttachmentTile(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                    .background(MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center
             ) {
                 Text(text = emoji, fontSize = 20.sp)
@@ -3026,13 +3222,12 @@ fun PeritoQuickPill(
         interactionSource = interactionSource,
         shape = RoundedCornerShape(50),
         color = semanticColors.brandSoft,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
         modifier = Modifier
-            .heightIn(min = 44.dp)
-            .emilPressScale(interactionSource, pressedScale = 0.95f)
+            .heightIn(min = 48.dp)
+            .emilPressScale(interactionSource)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -3082,9 +3277,10 @@ fun PeritoStudioMessageBubble(
         )
     }
 
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     val dissolveProgress by animateFloatAsState(
         targetValue = if (isClearingHistory) 1f else 0f,
-        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+        animationSpec = if (animationsEnabled) tween(durationMillis = 400, easing = FastOutSlowInEasing) else snap(),
         label = "dissolve_vaporize"
     )
 
@@ -3092,15 +3288,15 @@ fun PeritoStudioMessageBubble(
         (System.currentTimeMillis() - message.timestampMillis) < 2500L
     }
     val entranceProgress = remember(message.id) {
-        Animatable(if (isFreshMessage) 0.85f else 1f)
+        Animatable(if (isFreshMessage) PeritoMotionTokens.MODAL_INITIAL_SCALE else 1f)
     }
     LaunchedEffect(message.id) {
-        if (isFreshMessage && PeritoMotionTokens.areAnimationsEnabled(context)) {
+        if (isFreshMessage && animationsEnabled) {
             entranceProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.58f,
-                    stiffness = Spring.StiffnessMediumLow
+                animationSpec = tween(
+                    durationMillis = PeritoMotionTokens.MODAL_ENTER_MS,
+                    easing = PeritoMotionTokens.ModalEasing
                 )
             )
         } else {
@@ -3108,7 +3304,7 @@ fun PeritoStudioMessageBubble(
         }
     }
 
-    val codeColor = if (isUser) Color(0xFFF5D0A9) else primaryColor
+    val codeColor = if (isUser) onPrimaryColor else primaryColor
     val formattedFullText = remember(message.text, isUser, codeColor) {
         formatPeritoMessageText(message.text, isUser, codeColor)
     }
@@ -3151,23 +3347,23 @@ fun PeritoStudioMessageBubble(
         Surface(
             color = bubbleBg,
             shadowElevation = if (isUser) 2.dp else 1.dp,
-            border = if (isUser) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
             shape = RoundedCornerShape(
-                topStart = 22.dp,
-                topEnd = 22.dp,
-                bottomStart = if (isUser) 22.dp else 6.dp,
-                bottomEnd = if (isUser) 6.dp else 22.dp
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = if (isUser) 20.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 20.dp
             ),
             modifier = Modifier
                 .widthIn(min = 90.dp, max = maxBubbleWidth)
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = 0.86f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
+                .then(
+                    if (animationsEnabled) {
+                        Modifier.animateContentSize(animationSpec = PeritoMotionTokens.contentSizeSpring)
+                    } else {
+                        Modifier
+                    }
                 )
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)) {
                 if (message.voiceDurationSeconds != null || message.attachmentType == "VOICE") {
                     WhatsAppVoiceNoteCard(
                         durationSeconds = message.voiceDurationSeconds ?: 4,
@@ -3175,14 +3371,14 @@ fun PeritoStudioMessageBubble(
                         voiceAudioPath = message.voiceAudioPath,
                         spokenText = message.text
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(AppSpacing.Tight))
                 } else if (message.attachmentName != null) {
                     ModernAttachmentBubbleCard(
                         fileName = message.attachmentName,
                         attachmentType = message.attachmentType ?: "PDF",
                         isUser = isUser
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(AppSpacing.Tight))
                 }
 
                 if (message.attachmentName == null || message.voiceDurationSeconds != null) {
@@ -3202,11 +3398,11 @@ fun PeritoStudioMessageBubble(
                 }
 
                 message.createdEvent?.let { ev ->
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(AppSpacing.Tight))
                     AppointmentVerificationSubCard(event = ev)
                 }
 
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(AppSpacing.Tight))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -3214,74 +3410,102 @@ fun PeritoStudioMessageBubble(
                 ) {
                     if (message.text.isNotBlank()) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (isUser) onPrimaryColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.background,
-                                modifier = Modifier.clickable {
-                                    coroutineScope.launch {
-                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("PeritoAI", message.text)))
-                                    }
-                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    isCopied = true
-                                    Toast.makeText(context, "Messaggio copiato", Toast.LENGTH_SHORT).show()
-                                    coroutineScope.launch {
-                                        delay(1800)
-                                        isCopied = false
-                                    }
-                                }
+                            val copyInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AppSpacing.Tight))
+                                    .emilPressScale(copyInteraction)
+                                    .clickable(
+                                        interactionSource = copyInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClickLabel = "Copia messaggio"
+                                    ) {
+                                        coroutineScope.launch {
+                                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("PeritoAI", message.text)))
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        isCopied = true
+                                        Toast.makeText(context, "Messaggio copiato", Toast.LENGTH_SHORT).show()
+                                        coroutineScope.launch {
+                                            delay(1800)
+                                            isCopied = false
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(AppSpacing.Tight),
+                                    color = if (isUser) onPrimaryColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh
                                 ) {
-                                    Icon(
-                                        imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                        contentDescription = "Copia messaggio",
-                                        tint = if (isCopied) semanticColors.success else timeColor,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = if (isCopied) "Copiato" else "Copia",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = if (isCopied) semanticColors.success else timeColor
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                            contentDescription = null,
+                                            tint = if (isCopied) semanticColors.success else timeColor,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (isCopied) "Copiato" else "Copia",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCopied) semanticColors.success else timeColor
+                                        )
+                                    }
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (isUser) onPrimaryColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.background,
-                                modifier = Modifier.clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    val sendIntent = Intent().apply {
-                                        action = Intent.ACTION_SEND
-                                        putExtra(Intent.EXTRA_TEXT, message.text)
-                                        type = "text/plain"
-                                    }
-                                    val shareIntent = Intent.createChooser(sendIntent, "Condividi messaggio")
-                                    context.startActivity(shareIntent)
-                                }
+                            val shareInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AppSpacing.Tight))
+                                    .emilPressScale(shareInteraction)
+                                    .clickable(
+                                        interactionSource = shareInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClickLabel = "Condividi messaggio"
+                                    ) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        val sendIntent = Intent().apply {
+                                            action = Intent.ACTION_SEND
+                                            putExtra(Intent.EXTRA_TEXT, message.text)
+                                            type = "text/plain"
+                                        }
+                                        val shareIntent = Intent.createChooser(sendIntent, "Condividi messaggio")
+                                        context.startActivity(shareIntent)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(AppSpacing.Tight),
+                                    color = if (isUser) onPrimaryColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Share,
-                                        contentDescription = "Condividi messaggio",
-                                        tint = timeColor,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = "Condividi",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = timeColor
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = null,
+                                            tint = timeColor,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Condividi",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = timeColor
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3291,10 +3515,7 @@ fun PeritoStudioMessageBubble(
 
                     Text(
                         text = timeFormatted,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            letterSpacing = (-0.2).sp
-                        ),
+                        style = MaterialTheme.typography.labelSmall,
                         color = timeColor
                     )
                 }
@@ -3303,10 +3524,10 @@ fun PeritoStudioMessageBubble(
 
         // 1. TASTIERA INLINE CONFLITTO D'AGENDA (±15 MIN)
         message.pendingConflict?.let { conflict ->
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(AppSpacing.Tight))
             Column(
                 modifier = Modifier.widthIn(max = maxBubbleWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 PeritoStudioInlineButton(
                     text = "Sostituisci precedente",
@@ -3319,16 +3540,14 @@ fun PeritoStudioMessageBubble(
                     text = "Inserisci comunque",
                     leadingIcon = Icons.Default.Warning,
                     containerColor = semanticColors.warningSoft,
-                    contentColor = semanticColors.warning,
-                    borderColor = semanticColors.warning.copy(alpha = 0.45f),
+                    contentColor = semanticColors.onWarningSoft,
                     onClick = { viewModel.resolveConflictForce(message.id, conflict) }
                 )
                 PeritoStudioInlineButton(
                     text = "Annulla",
                     leadingIcon = Icons.Default.Close,
                     containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.error,
-                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     onClick = { viewModel.resolveConflictCancel(message.id) }
                 )
             }
@@ -3336,35 +3555,33 @@ fun PeritoStudioMessageBubble(
 
         // 2. TASTIERA INLINE APPUNTAMENTO CONFERMATO
         message.createdEvent?.let { ev ->
-            Spacer(Modifier.height(8.dp))
+            var showInlineReschedule by rememberSaveable(message.id, ev.id) { mutableStateOf(false) }
+            Spacer(Modifier.height(AppSpacing.Tight))
             Column(
                 modifier = Modifier.widthIn(max = maxBubbleWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 if (ev.luogo != "Da definire") {
                     PeritoStudioInlineButton(
                         text = "Apri Google Maps (${ev.luogo})",
                         leadingIcon = Icons.Default.Place,
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.primary,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
                         onClick = { onOpenMaps(ev.luogo) }
                     )
                 }
                 PeritoStudioInlineButton(
                     text = "Modifica Orario",
                     leadingIcon = Icons.Default.Edit,
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.primary,
-                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                    onClick = { showRescheduleDialog = true }
+                    onClick = { showInlineReschedule = true }
                 )
                 PeritoStudioInlineButton(
                     text = "Condividi Appuntamento (WhatsApp / SMS)",
                     leadingIcon = Icons.Default.Share,
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.primary,
-                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
                     onClick = {
                         val shareText = buildString {
                             append("📅 Appuntamento: ${ev.titolo}\n")
@@ -3385,17 +3602,16 @@ fun PeritoStudioMessageBubble(
                     text = "Elimina Appuntamento",
                     leadingIcon = Icons.Default.DeleteOutline,
                     containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.error,
-                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.30f),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     onClick = { viewModel.deleteCalendarEvent(ev, notifyInChat = true) }
                 )
             }
 
-            if (showRescheduleDialog) {
+            if (showInlineReschedule) {
                 RescheduleAppointmentDialog(
                     event = ev,
                     availableCategories = uiState.aiConfig.categories,
-                    onDismiss = { showRescheduleDialog = false },
+                    onDismiss = { showInlineReschedule = false },
                     onConfirm = { newTitle, newCategory, newStartIso, newEndIso, newNotes ->
                         viewModel.updateCalendarEvent(
                             event = ev,
@@ -3406,7 +3622,7 @@ fun PeritoStudioMessageBubble(
                             newNotes = newNotes,
                             notifyInChat = true
                         )
-                        showRescheduleDialog = false
+                        showInlineReschedule = false
                     }
                 )
             }
@@ -3414,19 +3630,18 @@ fun PeritoStudioMessageBubble(
 
         // 3. TASTIERA INLINE BRIEFING /OGGI
         if (message.briefingEvents.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(AppSpacing.Tight))
             Column(
                 modifier = Modifier.widthIn(max = maxBubbleWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 message.briefingEvents.filter { it.luogo != "Da definire" }.forEach { ev ->
                     val startH = ev.startIso.drop(11).take(5)
                     PeritoStudioInlineButton(
                         text = "$startH • ${ev.luogo}",
                         leadingIcon = Icons.Default.Place,
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.primary,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
                         onClick = { onOpenMaps(ev.luogo) }
                     )
                 }
@@ -3435,14 +3650,15 @@ fun PeritoStudioMessageBubble(
 
         // 4. TASTIERA INLINE DOCUMENTO ARCHIVIATO
         message.archivedDocument?.let { doc ->
-            Spacer(Modifier.height(8.dp))
+            var confirmDeleteDoc by rememberSaveable(message.id, doc.id) { mutableStateOf(false) }
+            Spacer(Modifier.height(AppSpacing.Tight))
             Column(
                 modifier = Modifier.widthIn(max = maxBubbleWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                 ) {
                     PeritoStudioInlineButton(
                         text = "Apri",
@@ -3455,9 +3671,8 @@ fun PeritoStudioMessageBubble(
                     PeritoStudioInlineButton(
                         text = "Invia",
                         leadingIcon = Icons.Default.Share,
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.primary,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
                         modifier = Modifier.weight(1f),
                         onClick = { onShareDocument(doc) }
                     )
@@ -3465,10 +3680,46 @@ fun PeritoStudioMessageBubble(
                         text = "Elimina",
                         leadingIcon = Icons.Default.DeleteOutline,
                         containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.error,
-                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
-                        onClick = { viewModel.deleteArchivedDocument(doc.id, notifyInChat = true) }
+                        onClick = { confirmDeleteDoc = true }
+                    )
+                }
+
+                if (confirmDeleteDoc) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDeleteDoc = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        title = { Text("Elimina Documento", style = MaterialTheme.typography.titleMedium) },
+                        text = {
+                            Text(
+                                "Vuoi eliminare “${doc.fileName}” dall’archivio?",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    confirmDeleteDoc = false
+                                    viewModel.deleteArchivedDocument(doc.id, notifyInChat = true)
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            ) {
+                                Text("Elimina")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { confirmDeleteDoc = false },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text("Annulla")
+                            }
+                        }
                     )
                 }
 
@@ -3476,7 +3727,7 @@ fun PeritoStudioMessageBubble(
                 for (rowIndex in categories.indices step 2) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         for (colIndex in 0..1) {
                             val idx = rowIndex + colIndex
@@ -3486,9 +3737,8 @@ fun PeritoStudioMessageBubble(
                                 PeritoStudioInlineButton(
                                     text = cat.displayTitle,
                                     leadingIcon = if (isSelected) Icons.Default.Check else Icons.Default.Folder,
-                                    containerColor = if (isSelected) semanticColors.successSoft else MaterialTheme.colorScheme.surface,
-                                    contentColor = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                                    borderColor = if (isSelected) semanticColors.success else MaterialTheme.colorScheme.outline,
+                                    containerColor = if (isSelected) semanticColors.successSoft else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (isSelected) semanticColors.onSuccessSoft else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         if (!isSelected) {
@@ -3505,23 +3755,23 @@ fun PeritoStudioMessageBubble(
 
         // 5. CARD SQUIRCLE FILE TROVATI IN ARCHIVIO
         if (message.matchedDocuments.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(AppSpacing.Tight))
             Column(
                 modifier = Modifier.widthIn(max = maxBubbleWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 message.matchedDocuments.forEach { doc ->
+                    var confirmDeleteMatched by rememberSaveable(message.id, doc.id) { mutableStateOf(false) }
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(AppSpacing.Default),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shadowElevation = 1.dp,
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = AppSpacing.Default, end = AppSpacing.Micro, top = AppSpacing.Tight, bottom = AppSpacing.Tight),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -3538,7 +3788,7 @@ fun PeritoStudioMessageBubble(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(AppSpacing.Tight))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = doc.fileName,
@@ -3546,20 +3796,26 @@ fun PeritoStudioMessageBubble(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.MiddleEllipsis
                                 )
                                 Text(
                                     text = "📂 ${doc.category.displayTitle} • ${doc.cliente.replace('_', ' ')}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            val openInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                                     onOpenDocument(doc)
                                 },
-                                modifier = Modifier.size(44.dp)
+                                interactionSource = openInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(openInteraction)
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.OpenInNew,
@@ -3568,12 +3824,16 @@ fun PeritoStudioMessageBubble(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                            val shareDocInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                     onShareDocument(doc)
                                 },
-                                modifier = Modifier.size(44.dp)
+                                interactionSource = shareDocInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(shareDocInteraction)
                             ) {
                                 Icon(
                                     Icons.Default.Share,
@@ -3582,12 +3842,16 @@ fun PeritoStudioMessageBubble(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                            val delDocInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.Reject)
-                                    viewModel.deleteArchivedDocument(doc.id, notifyInChat = true)
+                                    confirmDeleteMatched = true
                                 },
-                                modifier = Modifier.size(44.dp)
+                                interactionSource = delDocInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(delDocInteraction)
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,
@@ -3597,6 +3861,42 @@ fun PeritoStudioMessageBubble(
                                 )
                             }
                         }
+                    }
+                    if (confirmDeleteMatched) {
+                        AlertDialog(
+                            onDismissRequest = { confirmDeleteMatched = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            title = { Text("Elimina Documento", style = MaterialTheme.typography.titleMedium) },
+                            text = {
+                                Text(
+                                    "Vuoi eliminare “${doc.fileName}” dall’archivio?",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        confirmDeleteMatched = false
+                                        viewModel.deleteArchivedDocument(doc.id, notifyInChat = true)
+                                    },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    )
+                                ) {
+                                    Text("Elimina")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { confirmDeleteMatched = false },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text("Annulla")
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -3689,21 +3989,21 @@ fun WhatsAppVoiceNoteCard(
 
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val primary = MaterialTheme.colorScheme.primary
-    val cardBg = if (isUser) onPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.background
-    val accent = if (isUser) Color(0xFFF5D0A9) else primary
+    val cardBg = if (isUser) onPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val accent = if (isUser) onPrimary else primary
     val unplayed = if (isUser) onPrimary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(AppSpacing.Default),
         color = cardBg,
         modifier = Modifier
             .fillMaxWidth()
             .semantics { testTag = "whatsapp_voice_note_card" }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             val playInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -3712,7 +4012,7 @@ fun WhatsAppVoiceNoteCard(
                 shape = CircleShape,
                 color = accent,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .emilPressScale(playInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -3720,7 +4020,9 @@ fun WhatsAppVoiceNoteCard(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (isPlaying) "Pausa vocale" else "Riproduci la tua voce reale",
                         tint = if (isUser) primary else onPrimary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier
+                            .size(20.dp)
+                            .then(if (!isPlaying) Modifier.offset(x = 1.dp) else Modifier)
                     )
                 }
             }
@@ -3729,7 +4031,7 @@ fun WhatsAppVoiceNoteCard(
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(22.dp)
+                        .height(24.dp)
                 ) {
                     val bars = 26
                     val space = size.width / bars
@@ -3748,24 +4050,26 @@ fun WhatsAppVoiceNoteCard(
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(AppSpacing.Micro))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val mins = durationSeconds / 60
                     val secs = durationSeconds % 60
                     Text(
                         text = String.format(Locale.ITALIAN, "🎙️ %d:%02d", mins, secs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = if (isUser) onPrimary.copy(alpha = 0.9f) else primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isUser) onPrimary.copy(alpha = 0.92f) else primary,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Voce Originale • Trascrizione Live",
+                        text = "Voce Originale",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isUser) Color(0xFFF5D0A9) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 10.sp
+                        color = if (isUser) onPrimary.copy(alpha = 0.84f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -3784,32 +4088,29 @@ fun ModernAttachmentBubbleCard(
 ) {
     val semanticColors = LocalPeritoSemanticColors.current
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val (emoji, badgeLabel, badgeColor) = when (attachmentType) {
-        "P7M" -> Triple("🔐", "BUSTA CADES .P7M", Color(0xFFF5D0A9))
-        "CAMERA_SCAN" -> Triple("📸", "SCANSIONE RILIEVO OCR", Color(0xFFA7F3D0))
-        else -> Triple("📄", "DOCUMENTO PDF TECNICO", Color(0xFFEFE7E2))
+    val (emoji, badgeLabel) = when (attachmentType) {
+        "P7M" -> "🔐" to "BUSTA CADES .P7M"
+        "CAMERA_SCAN" -> "📸" to "SCANSIONE RILIEVO OCR"
+        else -> "📄" to "DOCUMENTO PDF TECNICO"
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isUser) onPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.background,
-        border = BorderStroke(
-            0.8.dp,
-            if (isUser) onPrimary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.outline
-        ),
+        shape = RoundedCornerShape(AppSpacing.Default),
+        color = if (isUser) onPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = if (isUser) BorderStroke(0.8.dp, onPrimary.copy(alpha = 0.22f)) else null,
         modifier = Modifier
             .fillMaxWidth()
             .semantics { testTag = "modern_attachment_bubble_card" }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(if (isUser) onPrimary.copy(alpha = 0.20f) else semanticColors.brandSoft),
                 contentAlignment = Alignment.Center
             ) {
@@ -3819,9 +4120,8 @@ fun ModernAttachmentBubbleCard(
                 Text(
                     text = badgeLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isUser) badgeColor else MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp
+                    color = if (isUser) onPrimary.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = fileName,
@@ -3829,7 +4129,7 @@ fun ModernAttachmentBubbleCard(
                     color = if (isUser) onPrimary else MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.MiddleEllipsis
                 )
             }
         }
@@ -3840,15 +4140,19 @@ fun ModernAttachmentBubbleCard(
 private fun AppointmentVerificationSubCard(event: CalendarEventItem) {
     val context = LocalContext.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     val startH = event.startIso.drop(11).take(5)
     val endH = event.endIso.drop(11).take(5)
 
-    val cardScale = remember { Animatable(0.90f) }
+    val cardScale = remember { Animatable(if (animationsEnabled) PeritoMotionTokens.MODAL_INITIAL_SCALE else 1f) }
     LaunchedEffect(Unit) {
-        if (PeritoMotionTokens.areAnimationsEnabled(context)) {
+        if (animationsEnabled) {
             cardScale.animateTo(
                 targetValue = 1f,
-                animationSpec = PeritoMotionTokens.snappySpring
+                animationSpec = tween(
+                    durationMillis = PeritoMotionTokens.MODAL_ENTER_MS,
+                    easing = PeritoMotionTokens.ModalEasing
+                )
             )
         } else {
             cardScale.snapTo(1f)
@@ -3857,8 +4161,7 @@ private fun AppointmentVerificationSubCard(event: CalendarEventItem) {
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(0.8.dp, semanticColors.success.copy(alpha = 0.45f)),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
@@ -3867,29 +4170,28 @@ private fun AppointmentVerificationSubCard(event: CalendarEventItem) {
             }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             Surface(
                 shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                color = MaterialTheme.colorScheme.surfaceContainerHighest
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Schedule,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "$startH–$endH",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold
                     )
@@ -3897,14 +4199,14 @@ private fun AppointmentVerificationSubCard(event: CalendarEventItem) {
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
                     imageVector = Icons.Default.NotificationsActive,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp)
+                    tint = semanticColors.success,
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = "3 Alert: 24h • 60m • 30m",
@@ -3941,11 +4243,14 @@ fun PeritoStudioInlineButton(
         shadowElevation = 0.5.dp,
         border = borderColor?.let { BorderStroke(0.6.dp, it) },
         modifier = modifier
-            .heightIn(min = 44.dp)
-            .emilPressScale(interactionSource, pressedScale = 0.96f)
+            .defaultMinSize(minHeight = 48.dp)
+            .emilPressScale(interactionSource)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(
+                horizontal = AppSpacing.Default,
+                vertical = 10.dp
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -3954,9 +4259,9 @@ fun PeritoStudioInlineButton(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(AppSpacing.Tight))
             }
             Text(
                 text = text,
@@ -3966,8 +4271,9 @@ fun PeritoStudioInlineButton(
                 color = contentColor,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
     }
@@ -3979,7 +4285,7 @@ fun PeritoStudioInlineButton(
 fun formatPeritoMessageText(
     raw: String,
     isUser: Boolean,
-    codeColor: Color = if (isUser) Color(0xFFF5D0A9) else Color(0xFF4F0B18)
+    codeColor: Color = if (isUser) com.example.assistenteperitomobile.theme.AppleWhite else com.example.assistenteperitomobile.theme.DavezBordeaux
 ): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
@@ -4041,8 +4347,12 @@ fun ArchiveFoldersSheetContent(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     var activeArchiveTab by rememberSaveable { mutableIntStateOf(0) }
-    var docPendingDelete by remember { mutableStateOf<ArchivedDocument?>(null) }
+    var docPendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val docPendingDelete = remember(docPendingDeleteId, uiState.archivedDocuments) {
+        docPendingDeleteId?.let { id -> uiState.archivedDocuments.find { it.id == id } }
+    }
     val filteredDocs = remember(uiState.archivedDocuments, uiState.selectedCategoryFilter) {
         if (uiState.selectedCategoryFilter == null) {
             uiState.archivedDocuments
@@ -4052,9 +4362,9 @@ fun ArchiveFoldersSheetContent(
     }
 
     if (docPendingDelete != null) {
-        val targetDoc = docPendingDelete!!
+        val targetDoc = docPendingDelete
         AlertDialog(
-            onDismissRequest = { docPendingDelete = null },
+            onDismissRequest = { docPendingDeleteId = null },
             title = {
                 Text(
                     text = "Elimina documento",
@@ -4065,30 +4375,38 @@ fun ArchiveFoldersSheetContent(
             },
             text = {
                 Text(
-                    text = "Sei sicuro di voler eliminare definitivamente \"${targetDoc.fileName}\"? Questa operazione non può essere annullata.",
+                    text = "Sei sicuro di voler eliminare definitivamente “${targetDoc.fileName}”? Questa operazione non può essere annullata.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.Reject)
                         val idToDelete = targetDoc.id
-                        docPendingDelete = null
+                        docPendingDeleteId = null
                         viewModel.deleteArchivedDocument(idToDelete)
-                    }
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) {
-                    Text("Elimina Documento", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    Text("Elimina Documento", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { docPendingDelete = null }) {
+                TextButton(
+                    onClick = { docPendingDeleteId = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Annulla", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shape = RoundedCornerShape(AppSpacing.Medium)
         )
     }
 
@@ -4096,10 +4414,10 @@ fun ArchiveFoldersSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight(0.88f)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = AppSpacing.Default)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4109,14 +4427,21 @@ fun ArchiveFoldersSheetContent(
             Text(
                 text = if (activeArchiveTab == 0) "📂 Archivio 6 Cartelle" else "💼 Fascicoli & Pratiche",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            val closeInteraction = remember { MutableInteractionSource() }
             TextButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                     onClose()
                 },
-                modifier = Modifier.heightIn(min = 44.dp)
+                interactionSource = closeInteraction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(closeInteraction)
             ) {
                 Text("Chiudi", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             }
@@ -4125,28 +4450,38 @@ fun ArchiveFoldersSheetContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(vertical = AppSpacing.Micro),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
+            val tab0Interaction = remember { MutableInteractionSource() }
             FilterChip(
                 selected = activeArchiveTab == 0,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     activeArchiveTab = 0
                 },
-                label = { Text("📂 Documenti (${uiState.archivedDocuments.size})") },
+                interactionSource = tab0Interaction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(tab0Interaction),
+                label = { Text("📂 Documenti (${uiState.archivedDocuments.size})", style = MaterialTheme.typography.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
+            val tab1Interaction = remember { MutableInteractionSource() }
             FilterChip(
                 selected = activeArchiveTab == 1,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     activeArchiveTab = 1
                 },
-                label = { Text("💼 Fascicoli (${uiState.fascicoli.size})") },
+                interactionSource = tab1Interaction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(tab1Interaction),
+                label = { Text("💼 Fascicoli (${uiState.fascicoli.size})", style = MaterialTheme.typography.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary
@@ -4154,211 +4489,273 @@ fun ArchiveFoldersSheetContent(
             )
         }
 
-        if (activeArchiveTab == 1) {
-            FascicoliPraticheScreen(
-                uiState = uiState,
-                viewModel = viewModel,
-                onOpenInAppCamera = onCameraClick,
-                onPickDocumentClick = onPickDocumentClick,
-                showHeader = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
-        } else {
-            OutlinedTextField(
-                value = uiState.archiveSearchQuery,
-                onValueChange = { viewModel.setArchiveSearchQuery(it) },
-                placeholder = { Text("Cerca per cliente, CTU, condominio, fattura...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                trailingIcon = {
-                    if (uiState.archiveSearchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { viewModel.setArchiveSearchQuery("") },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Pulisci")
+        AnimatedContent(
+            targetState = activeArchiveTab,
+            transitionSpec = {
+                if (!animationsEnabled) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val dir = if (targetState > initialState) 1 else -1
+                    val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                        durationMillis = PeritoMotionTokens.DIRECTIONAL_SLIDE_MS,
+                        easing = PeritoMotionTokens.DirectionalSlideEasing
+                    )
+                    (slideInHorizontally(spec) { it * dir } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(spec) { -it * dir } + fadeOut(tween(180)))
+                }
+            },
+            label = "archive_sheet_tabs",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) { currentTab ->
+            if (currentTab == 1) {
+                FascicoliPraticheScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenInAppCamera = onCameraClick,
+                    onPickDocumentClick = onPickDocumentClick,
+                    showHeader = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    val keyboardController = LocalSoftwareKeyboardController.current
+                    OutlinedTextField(
+                        value = uiState.archiveSearchQuery,
+                        onValueChange = { viewModel.setArchiveSearchQuery(it) },
+                        placeholder = { Text("Cerca per cliente, CTU, condominio, fattura...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingIcon = {
+                            if (uiState.archiveSearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { viewModel.setArchiveSearchQuery("") },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Pulisci")
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = AppSpacing.Tight),
+                        singleLine = true,
+                        shape = RoundedCornerShape(AppSpacing.Default)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = AppSpacing.Tight),
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                    ) {
+                        val allFilterInteraction = remember { MutableInteractionSource() }
+                        FilterChip(
+                            selected = uiState.selectedCategoryFilter == null,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                viewModel.setCategoryFilter(null)
+                            },
+                            interactionSource = allFilterInteraction,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(allFilterInteraction),
+                            label = { Text("Tutte (${uiState.archivedDocuments.size})", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                        PeritoCategory.entries.forEach { cat ->
+                            val count = uiState.archivedDocuments.count { it.category == cat }
+                            val catInteraction = remember { MutableInteractionSource() }
+                            FilterChip(
+                                selected = uiState.selectedCategoryFilter == cat,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    viewModel.setCategoryFilter(cat)
+                                },
+                                interactionSource = catInteraction,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(catInteraction),
+                                label = { Text("${cat.displayTitle} ($count)", style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
                         }
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
-            )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = uiState.selectedCategoryFilter == null,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        viewModel.setCategoryFilter(null)
-                    },
-                    label = { Text("Tutte (${uiState.archivedDocuments.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                )
-                PeritoCategory.entries.forEach { cat ->
-                    val count = uiState.archivedDocuments.count { it.category == cat }
-                    FilterChip(
-                        selected = uiState.selectedCategoryFilter == cat,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            viewModel.setCategoryFilter(cat)
-                        },
-                        label = { Text("${cat.displayTitle} ($count)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    )
-                }
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = semanticColors.secondaryGroupedBg)
-
-            if (uiState.archiveErrorMessage != null) {
-                PeritoEmptyErrorState(
-                    icon = Icons.Default.Warning,
-                    title = "Errore lettura archivio",
-                    subtitle = "${uiState.archiveErrorMessage}. I file su disco sono preservati.",
-                    isError = true,
-                    actionLabel = "Riprova",
-                    onAction = { viewModel.refreshAllData() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp)
-                )
-            }
-
-            if (filteredDocs.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    PeritoEmptyErrorState(
-                        icon = Icons.Default.Folder,
-                        title = "Nessun documento in questa cartella",
-                        subtitle = "Allega un PDF/.p7m o scatta una foto direttamente nella chat per classificarlo automaticamente.",
-                        actionLabel = "📸 Scatta Foto",
-                        onAction = onCameraClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            onPickDocumentClick()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    ) {
-                        Text("📎 Scegli File", color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(filteredDocs, key = { it.id }) { doc ->
-                        Card(
+                    if (uiState.archiveErrorMessage != null) {
+                        PeritoEmptyErrorState(
+                            icon = Icons.Default.Warning,
+                            title = "Errore lettura archivio",
+                            subtitle = "${uiState.archiveErrorMessage}. I file su disco sono preservati.",
+                            isError = true,
+                            actionLabel = "Riprova",
+                            onAction = { viewModel.refreshAllData() },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItem(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
-                            shape = RoundedCornerShape(16.dp)
+                                .padding(vertical = AppSpacing.Tight)
+                        )
+                    }
+
+                    if (filteredDocs.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(AppSpacing.Default),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                            PeritoEmptyErrorState(
+                                icon = Icons.Default.Folder,
+                                title = "Nessun documento in questa cartella",
+                                subtitle = "Allega un PDF/.p7m o scatta una foto direttamente nella chat per classificarlo automaticamente.",
+                                actionLabel = "📸 Scatta Foto",
+                                onAction = onCameraClick,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(AppSpacing.Tight))
+                            val pickInteraction = remember { MutableInteractionSource() }
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onPickDocumentClick()
+                                },
+                                interactionSource = pickInteraction,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(pickInteraction)
+                            ) {
+                                Text("📎 Scegli File", color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = AppSpacing.Tight),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                        ) {
+                            items(filteredDocs, key = { it.id }) { doc ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (animationsEnabled) Modifier.animateItem() else Modifier),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    shape = RoundedCornerShape(AppSpacing.Default)
                                 ) {
-                                    Text(
-                                        text = "📂 ${doc.category.displayTitle}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = doc.dateIso,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = doc.fileName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "👤 ${doc.cliente.replace('_', ' ')} • 🏷️ ${doc.oggetto.replace('_', ' ')}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                                viewModel.archiveRepo.createShareOrOpenIntent(doc, asShare = false)?.let {
-                                                    context.startActivity(it)
-                                                }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.heightIn(min = 44.dp)
+                                    Column(modifier = Modifier.padding(AppSpacing.Default)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("Apri", color = MaterialTheme.colorScheme.onPrimary)
+                                            Text(
+                                                text = "📂 ${doc.category.displayTitle}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(AppSpacing.Tight))
+                                            Text(
+                                                text = doc.dateIso,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        OutlinedButton(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                                viewModel.archiveRepo.createShareOrOpenIntent(doc, asShare = true)?.let {
-                                                    context.startActivity(Intent.createChooser(it, "Condividi ${doc.fileName}"))
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.heightIn(min = 44.dp)
-                                        ) {
-                                            Text("Condividi", color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.Reject)
-                                            docPendingDelete = doc
-                                        },
-                                        modifier = Modifier.size(44.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.DeleteOutline,
-                                            contentDescription = "Elimina",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(20.dp)
+                                        Spacer(Modifier.height(AppSpacing.Micro))
+                                        Text(
+                                            text = doc.fileName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.MiddleEllipsis
                                         )
+                                        Text(
+                                            text = "👤 ${doc.cliente.replace('_', ' ')} • 🏷️ ${doc.oggetto.replace('_', ' ')}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(AppSpacing.Default))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
+                                                val openBtnInteraction = remember { MutableInteractionSource() }
+                                                Button(
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                                        viewModel.archiveRepo.createShareOrOpenIntent(doc, asShare = false)?.let { intent ->
+                                                            runCatching { context.startActivity(intent) }.onFailure {
+                                                                Toast.makeText(context, "Nessuna app disponibile per aprire il file", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    interactionSource = openBtnInteraction,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .emilPressScale(openBtnInteraction)
+                                                ) {
+                                                    Text("Apri", color = MaterialTheme.colorScheme.onPrimary)
+                                                }
+                                                val shareBtnInteraction = remember { MutableInteractionSource() }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                                        viewModel.archiveRepo.createShareOrOpenIntent(doc, asShare = true)?.let { intent ->
+                                                            runCatching {
+                                                                context.startActivity(Intent.createChooser(intent, "Condividi ${doc.fileName}"))
+                                                            }.onFailure {
+                                                                Toast.makeText(context, "Impossibile condividere il file", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    interactionSource = shareBtnInteraction,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .emilPressScale(shareBtnInteraction)
+                                                ) {
+                                                    Text("Condividi", color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                            val deleteBtnInteraction = remember { MutableInteractionSource() }
+                                            IconButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.Reject)
+                                                    docPendingDeleteId = doc.id
+                                                },
+                                                interactionSource = deleteBtnInteraction,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .emilPressScale(deleteBtnInteraction)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.DeleteOutline,
+                                                    contentDescription = "Elimina",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -4397,37 +4794,37 @@ fun SettingsTendinaCard(
         label = "tendina_chevron"
     )
 
+    val tendinaInteraction = remember { MutableInteractionSource() }
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(AppSpacing.Default),
         color = semanticColors.groupedBg,
-        border = BorderStroke(
-            if (isExpanded) 1.dp else 0.5.dp,
-            if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-        ),
         shadowElevation = if (isExpanded) 1.5.dp else 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = spring<IntSize>(
-                    dampingRatio = 0.82f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+            .then(
+                if (animationsEnabled) {
+                    Modifier.animateContentSize(animationSpec = PeritoMotionTokens.contentSizeSpring)
+                } else {
+                    Modifier
+                }
             )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(tendinaInteraction)
+                    .clickable(interactionSource = tendinaInteraction, indication = null, onClick = onToggle)
+                    .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Default),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Text(
                             text = title,
@@ -4437,24 +4834,21 @@ fun SettingsTendinaCard(
                         )
                         if (badgeText != null) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(AppSpacing.Tight),
                                 color = resolvedBadgeColor
                             ) {
                                 Text(
                                     text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp
-                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = resolvedBadgeTextColor,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
                                     maxLines = 1,
-                                    softWrap = false
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(AppSpacing.Micro))
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
@@ -4466,14 +4860,9 @@ fun SettingsTendinaCard(
 
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(32.dp)
                         .background(
-                            if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
-                            CircleShape
-                        )
-                        .border(
-                            0.5.dp,
-                            if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                            if (isExpanded) semanticColors.brandSoft else MaterialTheme.colorScheme.surfaceContainerHigh,
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -4489,16 +4878,15 @@ fun SettingsTendinaCard(
                 }
             }
 
-            if (isExpanded) {
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = if (animationsEnabled) expandVertically(tween(220)) + fadeIn(tween(180)) else EnterTransition.None,
+                exit = if (animationsEnabled) shrinkVertically(tween(180)) + fadeOut(tween(140)) else ExitTransition.None
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp)
+                        .padding(start = AppSpacing.Default, end = AppSpacing.Default, bottom = AppSpacing.Default)
                 ) {
                     content()
                 }
@@ -4520,6 +4908,7 @@ fun MorningBriefingTendinaCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
     val (currentHour, currentMinute) = MorningBriefingWorker.parseBriefingTime(briefingTime)
     val openBriefingTimePicker = {
         val picker = android.app.TimePickerDialog(
@@ -4540,26 +4929,26 @@ fun MorningBriefingTendinaCard(
         subtitle = "Riepilogo automatico alle $briefingTime con sopralluoghi, scadenze e fascicoli",
         badgeText = if (briefingEnabled) "Attivo ($briefingTime)" else "Disattivato",
         badgeColor = if (briefingEnabled) semanticColors.successSoft else semanticColors.secondaryGroupedBg,
-        badgeTextColor = if (briefingEnabled) semanticColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+        badgeTextColor = if (briefingEnabled) semanticColors.onSuccessSoft else MaterialTheme.colorScheme.onSurfaceVariant,
         isExpanded = isExpanded,
         onToggle = onToggle
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.5.dp, semanticColors.secondaryGroupedBg),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(AppSpacing.Default),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AppSpacing.Tight))
                         .toggleable(
                             value = briefingEnabled,
                             role = Role.Switch,
@@ -4569,7 +4958,7 @@ fun MorningBriefingTendinaCard(
                             }
                         )
                         .semantics { testTag = "briefing_toggle_row" }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = AppSpacing.Micro),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -4581,135 +4970,139 @@ fun MorningBriefingTendinaCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Riepiloga automaticamente i sopralluoghi di oggi, domani e fascicoli clienti senza dover aprire l'app",
+                            text = "Riepiloga automaticamente i sopralluoghi di oggi, domani e fascicoli clienti senza dover aprire l’app",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(AppSpacing.Tight))
                     Switch(
                         checked = briefingEnabled,
                         onCheckedChange = null,
                         colors = SwitchDefaults.colors(checkedTrackColor = semanticColors.success)
                     )
                 }
-                if (briefingEnabled) {
-                    HorizontalDivider(
-                        modifier = Modifier.fillMaxWidth(),
-                        thickness = 0.5.dp,
-                        color = semanticColors.secondaryGroupedBg
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Orario Notifica",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Tocca per impostare l'orario personalizzato",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier
-                                .heightIn(min = 44.dp)
-                                .clickable { openBriefingTimePicker() }
+                AnimatedVisibility(
+                    visible = briefingEnabled,
+                    enter = if (animationsEnabled) expandVertically(tween(200)) + fadeIn(tween(160)) else EnterTransition.None,
+                    exit = if (animationsEnabled) shrinkVertically(tween(160)) + fadeOut(tween(120)) else ExitTransition.None
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Schedule,
-                                    contentDescription = "Cambia orario briefing",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Orario Notifica",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = briefingTime,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "Tocca per impostare l’orario personalizzato",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                    }
-
-                    val presetTimes = listOf("07:30", "08:00", "08:30", "09:00")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        presetTimes.forEach { preset ->
-                            val isSelected = briefingTime == preset
+                            Spacer(Modifier.width(AppSpacing.Tight))
+                            val timeInteraction = remember { MutableInteractionSource() }
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else semanticColors.secondaryGroupedBg.copy(alpha = 0.45f),
-                                border = BorderStroke(
-                                    if (isSelected) 1.dp else 0.5.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary else semanticColors.secondaryGroupedBg
-                                ),
+                                shape = RoundedCornerShape(AppSpacing.Tight),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                        onBriefingTimeChange(preset)
-                                    }
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(timeInteraction)
+                                    .clickable(interactionSource = timeInteraction, indication = null) { openBriefingTimePicker() }
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                                 ) {
+                                    Icon(
+                                        Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Text(
-                                        text = preset,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = briefingTime,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
                         }
-                    }
 
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            onTriggerTestBriefing()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Invia Notifica Briefing di Prova Subito",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        val presetTimes = listOf("07:30", "08:00", "08:30", "09:00")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            presetTimes.forEach { preset ->
+                                val isSelected = briefingTime == preset
+                                val presetInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    shape = RoundedCornerShape(AppSpacing.Tight),
+                                    color = if (isSelected) semanticColors.brandSoft else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .emilPressScale(presetInteraction)
+                                        .clickable(interactionSource = presetInteraction, indication = null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                            onBriefingTimeChange(preset)
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = AppSpacing.Tight),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val testBriefingInteraction = remember { MutableInteractionSource() }
+                        OutlinedButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                onTriggerTestBriefing()
+                            },
+                            interactionSource = testBriefingInteraction,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(testBriefingInteraction)
+                        ) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(AppSpacing.Tight))
+                            Text(
+                                "Invia Notifica Briefing di Prova Subito",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -4735,6 +5128,7 @@ fun UpdatesTendinaCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
 
     SettingsTendinaCard(
         title = "🔄 Aggiornamenti In-App (OTA)",
@@ -4766,13 +5160,12 @@ fun UpdatesTendinaCard(
                 val isNewer = update.latestVersionCode > currentCode
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(AppSpacing.Default),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -4783,8 +5176,12 @@ fun UpdatesTendinaCard(
                                 text = if (isNewer) "🚀 Nuova Versione: v${update.latestVersionName}" else "📦 Release Disponibile: v${update.latestVersionName}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(Modifier.width(AppSpacing.Tight))
                             Text(
                                 text = if (isNewer) "Build ${update.latestVersionCode} (Nuova)" else "Build ${update.latestVersionCode} (Reinstalla)",
                                 style = MaterialTheme.typography.labelSmall,
@@ -4805,7 +5202,7 @@ fun UpdatesTendinaCard(
 
                         if (uiState.updateDownloadProgress != null) {
                             val prog = uiState.updateDownloadProgress
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -4813,8 +5210,12 @@ fun UpdatesTendinaCard(
                                     Text(
                                         text = uiState.updateStatusMessage ?: "Download in corso...",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    Spacer(Modifier.width(AppSpacing.Tight))
                                     Text(
                                         text = "${(prog * 100).toInt()}%",
                                         style = MaterialTheme.typography.labelSmall,
@@ -4834,17 +5235,20 @@ fun UpdatesTendinaCard(
                             }
                         }
 
+                        val installInteraction = remember { MutableInteractionSource() }
                         Button(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 onStartUpdateDownloadAndInstall(context)
                             },
+                            interactionSource = installInteraction,
                             enabled = uiState.updateDownloadProgress == null,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(installInteraction)
                         ) {
                             Text(
                                 text = if (uiState.updateDownloadProgress != null) {
@@ -4856,7 +5260,7 @@ fun UpdatesTendinaCard(
                                 },
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
@@ -4865,10 +5269,10 @@ fun UpdatesTendinaCard(
 
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, semanticColors.secondaryGroupedBg),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .toggleable(
                         value = uiState.aiConfig.autoCheckUpdatesOnStart,
@@ -4883,19 +5287,19 @@ fun UpdatesTendinaCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Controllo automatico all'avvio",
+                            text = "Controllo automatico all’avvio",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Verifica nuove versioni all'apertura dell'app",
+                            text = "Verifica nuove versioni all’apertura dell’app",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -4908,17 +5312,20 @@ fun UpdatesTendinaCard(
                 }
             }
 
+            val checkInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                     onCheckForUpdates()
                 },
+                interactionSource = checkInteraction,
                 enabled = !uiState.isCheckingUpdate && uiState.updateDownloadProgress == null,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(checkInteraction)
             ) {
                 if (uiState.isCheckingUpdate) {
                     CircularProgressIndicator(
@@ -4926,8 +5333,8 @@ fun UpdatesTendinaCard(
                         color = MaterialTheme.colorScheme.onPrimary,
                         strokeWidth = 2.dp
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Verifica in corso...", color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp)
+                    Spacer(Modifier.width(AppSpacing.Tight))
+                    Text("Verifica in corso...", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
                 } else {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -4935,8 +5342,8 @@ fun UpdatesTendinaCard(
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Verifica Aggiornamenti Ora", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.width(AppSpacing.Tight))
+                    Text("Verifica Aggiornamenti Ora", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
                 }
             }
 
@@ -4946,15 +5353,17 @@ fun UpdatesTendinaCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                    modifier = Modifier.padding(horizontal = AppSpacing.Micro)
                 )
             }
 
+            val toggleManifestInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clickable { onToggleManifestEditor() },
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(toggleManifestInteraction)
+                    .clickable(interactionSource = toggleManifestInteraction, indication = null) { onToggleManifestEditor() },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -4962,7 +5371,8 @@ fun UpdatesTendinaCard(
                     text = "⚙️ Endpoint Manifest OTA",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = if (showManifestUrlEditor) "Nascondi" else "Configura",
@@ -4972,14 +5382,58 @@ fun UpdatesTendinaCard(
                 )
             }
 
-            if (showManifestUrlEditor) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val otaScope = rememberCoroutineScope()
+            val urlShakeOffset = remember { Animatable(0f) }
+            var urlError by rememberSaveable { mutableStateOf<String?>(null) }
+            var urlFocusedOnce by rememberSaveable { mutableStateOf(false) }
+
+            AnimatedVisibility(
+                visible = showManifestUrlEditor,
+                enter = if (animationsEnabled) expandVertically(tween(200)) + fadeIn(tween(160)) else EnterTransition.None,
+                exit = if (animationsEnabled) shrinkVertically(tween(160)) + fadeOut(tween(120)) else ExitTransition.None
+            ) {
+                val saveManifestUrl: () -> Unit = {
+                    val err = UiFormValidators.validateOtaManifestUrl(editedManifestUrl)
+                    if (err != null) {
+                        urlError = err
+                        otaScope.launch {
+                            PeritoMotionTokens.triggerErrorShake(urlShakeOffset, animationsEnabled)
+                        }
+                    } else {
+                        urlError = null
+                        onUpdateOtaManifestUrl(editedManifestUrl)
+                    }
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                    modifier = Modifier.graphicsLayer { translationX = urlShakeOffset.value * density }
+                ) {
                     OutlinedTextField(
                         value = editedManifestUrl,
-                        onValueChange = onEditedManifestUrlChange,
-                        label = { Text("URL file ota-update.json", fontSize = 11.sp) },
+                        onValueChange = {
+                            onEditedManifestUrlChange(it)
+                            if (urlError != null) urlError = null
+                        },
+                        label = { Text("URL file ota-update.json", style = MaterialTheme.typography.labelSmall) },
+                        isError = urlError != null,
+                        supportingText = urlError?.let { errMsg ->
+                            { Text(errMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                        },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { saveManifestUrl() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    urlFocusedOnce = true
+                                } else if (urlFocusedOnce) {
+                                    urlError = UiFormValidators.validateOtaManifestUrl(editedManifestUrl)
+                                }
+                            },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
                     )
                     Row(
@@ -4987,26 +5441,63 @@ fun UpdatesTendinaCard(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val resetInteraction = remember { MutableInteractionSource() }
                         TextButton(
-                            onClick = { onResetDefaultManifestUrl(OtaUpdateManager.DEFAULT_MANIFEST_URL) },
-                            modifier = Modifier.heightIn(min = 44.dp)
+                            onClick = {
+                                urlError = null
+                                onResetDefaultManifestUrl(OtaUpdateManager.DEFAULT_MANIFEST_URL)
+                            },
+                            interactionSource = resetInteraction,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(resetInteraction)
                         ) {
-                            Text("Predefinito", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Predefinito", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(AppSpacing.Micro))
+                        val saveUrlInteraction = remember { MutableInteractionSource() }
                         Button(
-                            onClick = { onUpdateOtaManifestUrl(editedManifestUrl) },
+                            onClick = saveManifestUrl,
+                            interactionSource = saveUrlInteraction,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
+                            shape = RoundedCornerShape(AppSpacing.Tight),
+                            contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(saveUrlInteraction)
                         ) {
-                            Text("Salva URL", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Salva URL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberModalEntranceModifier(): Modifier {
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+    val progress = remember { Animatable(if (animationsEnabled) PeritoMotionTokens.MODAL_INITIAL_SCALE else 1f) }
+    LaunchedEffect(Unit) {
+        if (animationsEnabled) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = PeritoMotionTokens.MODAL_ENTER_MS,
+                    easing = PeritoMotionTokens.ModalEasing
+                )
+            )
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+    return Modifier.graphicsLayer {
+        val p = progress.value
+        scaleX = p
+        scaleY = p
+        alpha = if (!animationsEnabled) 1f else ((p - PeritoMotionTokens.MODAL_INITIAL_SCALE) / (1f - PeritoMotionTokens.MODAL_INITIAL_SCALE)).coerceIn(0f, 1f)
     }
 }
 
@@ -5026,55 +5517,62 @@ fun FirstRunModelDownloadDialog(
         )
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(AppSpacing.Medium),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = 12.dp,
             modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 520.dp)
                 .fillMaxHeight(0.86f)
+                .then(rememberModalEntranceModifier())
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
+                        .padding(start = AppSpacing.Default, end = AppSpacing.Tight, top = AppSpacing.Default, bottom = AppSpacing.Tight),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
                         modifier = Modifier.weight(1f)
                     ) {
                         PeritoAiBrandEmblem(size = 40.dp, showOnlineBadge = false)
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Configurazione Modelli IA",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = when {
                                     uiState.downloadProgress.isDownloading -> "⬇️ Download attivo in Background"
                                     uiState.isReasoningReady -> "✅ Modello Reasoning Pronto"
-                                    else -> "Pronto all'Uso"
+                                    else -> "Pronto all’Uso"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (uiState.isReasoningReady) semanticColors.success else MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                    val closeDialogInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = { viewModel.dismissFirstRunModelDialog() },
-                        modifier = Modifier.size(48.dp)
+                        interactionSource = closeDialogInteraction,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .emilPressScale(closeDialogInteraction)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -5085,14 +5583,12 @@ fun FirstRunModelDownloadDialog(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
-
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                 ) {
                     item(key = "dialog_info_banner") {
                         Surface(
@@ -5105,7 +5601,7 @@ fun FirstRunModelDownloadDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(12.dp)
+                                modifier = Modifier.padding(AppSpacing.Default)
                             )
                         }
                     }
@@ -5117,37 +5613,34 @@ fun FirstRunModelDownloadDialog(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Default)
                 ) {
+                    val enterChatInteraction = remember { MutableInteractionSource() }
+                    val readyContainer = uiState.isReasoningReady && !uiState.downloadProgress.isDownloading
                     Button(
                         onClick = { viewModel.dismissFirstRunModelDialog() },
+                        interactionSource = enterChatInteraction,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = when {
-                                uiState.downloadProgress.isDownloading -> MaterialTheme.colorScheme.primary
-                                uiState.isReasoningReady -> semanticColors.success
-                                else -> MaterialTheme.colorScheme.primary
-                            }
+                            containerColor = if (readyContainer) semanticColors.success else MaterialTheme.colorScheme.primary,
+                            contentColor = if (readyContainer) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .emilPressScale(enterChatInteraction)
                     ) {
                         Text(
                             text = when {
                                 uiState.downloadProgress.isDownloading -> "🔽 Continua in Background (Notifica attiva)"
                                 uiState.isReasoningReady -> "✅ Entra nella Chat"
-                                else -> "Continua nell'App"
+                                else -> "Continua nell’App"
                             },
-                            color = MaterialTheme.colorScheme.onPrimary,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }
@@ -5165,6 +5658,9 @@ fun RescheduleAppointmentDialog(
 ) {
     val context = LocalContext.current
     val semanticColors = LocalPeritoSemanticColors.current
+    val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
+    val scope = rememberCoroutineScope()
+    val shakeOffset = remember { Animatable(0f) }
     val isoFormatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss") }
 
     val initialDt = remember(event) {
@@ -5192,17 +5688,31 @@ fun RescheduleAppointmentDialog(
             ?: availableCategories.firstOrNull()
             ?: PeritoCategoryDefinition(id = "altro", displayName = "Altro", emoji = "📌", defaultPrefix = "Appuntamento")
     }
-    var selectedCategory by remember { mutableStateOf(initialCat) }
-    var titleText by remember { mutableStateOf(event.titolo) }
-    var notesText by remember { mutableStateOf(event.note) }
-    var selectedDate by remember { mutableStateOf(initialDt.toLocalDate()) }
-    var selectedTime by remember { mutableStateOf(initialDt.toLocalTime()) }
+    var selectedCategoryId by rememberSaveable(event.id) { mutableStateOf(initialCat.id) }
+    val selectedCategory = remember(selectedCategoryId, availableCategories, initialCat) {
+        availableCategories.find { it.id == selectedCategoryId } ?: initialCat
+    }
+    var titleText by rememberSaveable(event.id) { mutableStateOf(event.titolo) }
+    var notesText by rememberSaveable(event.id) { mutableStateOf(event.note) }
+    var selectedDateIso by rememberSaveable(event.id) { mutableStateOf(initialDt.toLocalDate().toString()) }
+    var selectedTimeStr by rememberSaveable(event.id) {
+        mutableStateOf(String.format(Locale.ROOT, "%02d:%02d", initialDt.hour, initialDt.minute))
+    }
+    var titleError by rememberSaveable(event.id) { mutableStateOf<String?>(null) }
+    var titleFocusedOnce by rememberSaveable(event.id) { mutableStateOf(false) }
+
+    val selectedDate = remember(selectedDateIso) {
+        runCatching { LocalDate.parse(selectedDateIso) }.getOrElse { initialDt.toLocalDate() }
+    }
+    val selectedTime = remember(selectedTimeStr) {
+        runCatching { LocalTime.parse(selectedTimeStr) }.getOrElse { initialDt.toLocalTime() }
+    }
 
     val openTimePicker = {
         val picker = android.app.TimePickerDialog(
             context,
             { _, hourOfDay, minute ->
-                selectedTime = LocalTime.of(hourOfDay, minute)
+                selectedTimeStr = String.format(Locale.ROOT, "%02d:%02d", hourOfDay, minute)
             },
             selectedTime.hour,
             selectedTime.minute,
@@ -5215,7 +5725,7 @@ fun RescheduleAppointmentDialog(
         val picker = android.app.DatePickerDialog(
             context,
             { _, year, month, dayOfMonth ->
-                selectedDate = LocalDate.of(year, month + 1, dayOfMonth)
+                selectedDateIso = LocalDate.of(year, month + 1, dayOfMonth).toString()
             },
             selectedDate.year,
             selectedDate.monthValue - 1,
@@ -5224,24 +5734,51 @@ fun RescheduleAppointmentDialog(
         picker.show()
     }
 
+    val submitReschedule: () -> Unit = {
+        val errors = UiFormValidators.validateRescheduleForm(
+            title = titleText,
+            dateInput = selectedDateIso,
+            timeInput = selectedTimeStr
+        )
+        if (errors.hasErrors) {
+            titleError = errors.titleError
+            scope.launch {
+                PeritoMotionTokens.triggerErrorShake(shakeOffset, animationsEnabled)
+            }
+        } else {
+            val newStart = LocalDateTime.of(selectedDate, selectedTime)
+            val newEnd = newStart.plusMinutes(durationMinutes)
+            onConfirm(
+                titleText.trim(),
+                selectedCategory.displayName,
+                newStart.format(isoFormatter),
+                newEnd.format(isoFormatter),
+                notesText.trim()
+            )
+            onDismiss()
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = rememberModalEntranceModifier().graphicsLayer { translationX = shakeOffset.value * density },
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Icon(
                     imageVector = Icons.Default.Edit,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(24.dp)
                 )
                 Text(
                     text = "Modifica Impegno",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
             }
         },
@@ -5250,9 +5787,9 @@ fun RescheduleAppointmentDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Default)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
                     Text(
                         text = "Categoria:",
                         style = MaterialTheme.typography.labelMedium,
@@ -5263,15 +5800,16 @@ fun RescheduleAppointmentDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         availableCategories.forEach { cat ->
                             val isSelected = selectedCategory.id == cat.id
+                            val catInteraction = remember { MutableInteractionSource() }
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
                                     val oldCat = selectedCategory
-                                    selectedCategory = cat
+                                    selectedCategoryId = cat.id
                                     if (titleText.startsWith(oldCat.displayName, ignoreCase = true) ||
                                         titleText.startsWith(oldCat.defaultPrefix, ignoreCase = true) ||
                                         titleText.isBlank() ||
@@ -5279,12 +5817,17 @@ fun RescheduleAppointmentDialog(
                                     ) {
                                         val suffix = titleText.substringAfter(" con ", "").let { if (it.isNotBlank()) " con $it" else "" }
                                         titleText = "${cat.defaultPrefix}$suffix"
+                                        titleError = null
                                     }
                                 },
+                                interactionSource = catInteraction,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(catInteraction),
                                 label = {
                                     Text(
                                         text = "${cat.emoji} ${cat.displayName}",
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                     )
                                 },
@@ -5299,7 +5842,7 @@ fun RescheduleAppointmentDialog(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
                     Text(
                         text = "Titolo Impegno:",
                         style = MaterialTheme.typography.labelMedium,
@@ -5308,15 +5851,31 @@ fun RescheduleAppointmentDialog(
                     )
                     OutlinedTextField(
                         value = titleText,
-                        onValueChange = { titleText = it },
+                        onValueChange = {
+                            titleText = it
+                            if (titleError != null && it.isNotBlank()) titleError = null
+                        },
+                        isError = titleError != null,
+                        supportingText = titleError?.let { err ->
+                            { Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                        },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                             focusedLabelColor = MaterialTheme.colorScheme.primary
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    titleFocusedOnce = true
+                                } else if (titleFocusedOnce) {
+                                    titleError = UiFormValidators.validateRescheduleForm(titleText, selectedDateIso, selectedTimeStr).titleError
+                                }
+                            }
                     )
                 }
 
@@ -5324,11 +5883,11 @@ fun RescheduleAppointmentDialog(
                 val hasLocation = event.luogo.isNotBlank() && event.luogo != "Da definire"
                 if (hasClient || hasLocation) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = semanticColors.secondaryGroupedBg,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.padding(AppSpacing.Tight), verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
                             if (hasClient) {
                                 Text(
                                     text = "👤 Con: ${event.cliente}",
@@ -5347,7 +5906,7 @@ fun RescheduleAppointmentDialog(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
                     Text(
                         text = "Data:",
                         style = MaterialTheme.typography.labelMedium,
@@ -5358,7 +5917,7 @@ fun RescheduleAppointmentDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val today = LocalDate.now()
@@ -5374,10 +5933,15 @@ fun RescheduleAppointmentDialog(
 
                         options.forEach { (label, date) ->
                             val isSelected = selectedDate == date
+                            val dateInteraction = remember { MutableInteractionSource() }
                             FilterChip(
                                 selected = isSelected,
-                                onClick = { selectedDate = date },
-                                label = { Text(label, fontSize = 12.sp) },
+                                onClick = { selectedDateIso = date.toString() },
+                                interactionSource = dateInteraction,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(dateInteraction),
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -5388,13 +5952,18 @@ fun RescheduleAppointmentDialog(
                         }
 
                         val isCustomDate = selectedDate != today && selectedDate != tomorrow && selectedDate != originalDate
+                        val customDateInteraction = remember { MutableInteractionSource() }
                         FilterChip(
                             selected = isCustomDate,
                             onClick = openDatePicker,
+                            interactionSource = customDateInteraction,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(customDateInteraction),
                             label = {
                                 Text(
                                     if (isCustomDate) "📅 ${selectedDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))}" else "Altra data 📅",
-                                    fontSize = 12.sp
+                                    style = MaterialTheme.typography.labelMedium
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
@@ -5407,24 +5976,28 @@ fun RescheduleAppointmentDialog(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
                     Text(
                         text = "Nuovo Orario:",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val timePickerInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = openTimePicker,
+                        interactionSource = timePickerInteraction,
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .emilPressScale(timePickerInteraction)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -5433,26 +6006,26 @@ fun RescheduleAppointmentDialog(
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
-                                ),
+                                ).tabular(),
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(AppSpacing.Tight),
                                 color = semanticColors.brandSoft
                             ) {
                                 Text(
                                     text = "Cambia ✏️",
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                                 )
                             }
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
                     Text(
                         text = "Regolazione rapida:",
                         style = MaterialTheme.typography.labelSmall,
@@ -5460,37 +6033,39 @@ fun RescheduleAppointmentDialog(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         val shifts = listOf(-60L to "-1h", -30L to "-30m", 30L to "+30m", 60L to "+1h")
                         shifts.forEach { (delta, label) ->
+                            val shiftInteraction = remember { MutableInteractionSource() }
                             OutlinedButton(
                                 onClick = {
                                     val newDt = LocalDateTime.of(selectedDate, selectedTime).plusMinutes(delta)
-                                    selectedDate = newDt.toLocalDate()
-                                    selectedTime = newDt.toLocalTime()
+                                    selectedDateIso = newDt.toLocalDate().toString()
+                                    selectedTimeStr = String.format(Locale.ROOT, "%02d:%02d", newDt.hour, newDt.minute)
                                 },
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                interactionSource = shiftInteraction,
+                                contentPadding = PaddingValues(horizontal = AppSpacing.Micro, vertical = AppSpacing.Tight),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 40.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(shiftInteraction),
+                                shape = RoundedCornerShape(AppSpacing.Tight)
                             ) {
                                 Text(
                                     text = label,
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                    softWrap = false
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
                     Text(
                         text = "Note per il Calendario:",
                         style = MaterialTheme.typography.labelMedium,
@@ -5500,16 +6075,18 @@ fun RescheduleAppointmentDialog(
                     OutlinedTextField(
                         value = notesText,
                         onValueChange = { notesText = it },
-                        placeholder = { Text("Nessuna nota automatica", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        placeholder = { Text("Nessuna nota automatica", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         maxLines = 3,
-                        shape = RoundedCornerShape(10.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitReschedule() }),
+                        shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                             focusedLabelColor = MaterialTheme.colorScheme.primary
                         ),
                         supportingText = {
-                            Text("Se vuoto, nessuna nota verrà inserita nel calendario del telefono.", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Se vuoto, nessuna nota verrà inserita nel calendario del telefono.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -5517,32 +6094,33 @@ fun RescheduleAppointmentDialog(
             }
         },
         confirmButton = {
+            val confirmInteraction = remember { MutableInteractionSource() }
             Button(
-                onClick = {
-                    val newStart = LocalDateTime.of(selectedDate, selectedTime)
-                    val newEnd = newStart.plusMinutes(durationMinutes)
-                    onConfirm(
-                        titleText.ifBlank { selectedCategory.defaultPrefix },
-                        selectedCategory.displayName,
-                        newStart.format(isoFormatter),
-                        newEnd.format(isoFormatter),
-                        notesText.trim()
-                    )
-                    onDismiss()
-                },
+                onClick = submitReschedule,
+                interactionSource = confirmInteraction,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(confirmInteraction)
             ) {
                 Text("Salva Modifiche", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            val dismissInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onDismiss,
+                interactionSource = dismissInteraction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(dismissInteraction)
+            ) {
                 Text("Annulla", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(AppSpacing.Medium)
     )
 }
 
@@ -5573,20 +6151,23 @@ fun AppUpdateDialog(
         )
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(AppSpacing.Medium),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = 14.dp,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 460.dp)
+                .then(rememberModalEntranceModifier())
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(AppSpacing.Medium),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Default)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -5595,61 +6176,65 @@ fun AppUpdateDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Text("🚀", fontSize = 22.sp)
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isReinstall) "Release Disponibile" else "Aggiornamento Disponibile",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (isReinstall) "Pacchetto ufficiale Assistente Perito" else "Nuova release Assistente Perito",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-
+                    Spacer(Modifier.width(AppSpacing.Tight))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        shape = RoundedCornerShape(AppSpacing.Tight),
+                        color = semanticColors.brandSoft
                     ) {
                         Text(
                             text = "v${manifest.latestVersionName}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace).tabular(),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                         )
                     }
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(AppSpacing.Default),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(AppSpacing.Default),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                         ) {
                             Text("✨", fontSize = 14.sp)
                             Text(
@@ -5677,7 +6262,7 @@ fun AppUpdateDialog(
                     val percentInt = (progressFraction * 100).toInt()
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -5692,7 +6277,7 @@ fun AppUpdateDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(AppSpacing.Tight))
                             Text(
                                 text = "$percentInt%",
                                 style = MaterialTheme.typography.labelSmall,
@@ -5714,7 +6299,7 @@ fun AppUpdateDialog(
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                 ) {
                     val buttonLabel = when {
                         isDownloading -> "Download in corso..."
@@ -5725,37 +6310,42 @@ fun AppUpdateDialog(
                         isReinstall -> "Scarica e Reinstalla"
                         else -> "Scarica e Installa Ora"
                     }
+                    val updateNowInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = onUpdateNow,
+                        interactionSource = updateNowInteraction,
                         enabled = !isDownloading,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(AppSpacing.Default),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 46.dp)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .emilPressScale(updateNowInteraction)
                     ) {
                         Text(
                             text = buttonLabel,
                             color = MaterialTheme.colorScheme.onPrimary,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
 
                     if (!isDownloading && !isBlocking) {
+                        val laterInteraction = remember { MutableInteractionSource() }
                         OutlinedButton(
                             onClick = onContinueWithOldVersion,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+                            interactionSource = laterInteraction,
+                            shape = RoundedCornerShape(AppSpacing.Default),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(laterInteraction)
                         ) {
                             Text(
                                 text = if (isReinstall) "Chiudi" else "Ricorda più tardi",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     } else if (isBlocking) {
@@ -5764,7 +6354,7 @@ fun AppUpdateDialog(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 2.dp)
+                            modifier = Modifier.padding(top = AppSpacing.Micro)
                         )
                     }
                 }
@@ -5785,10 +6375,11 @@ fun SelectCalendarAccountDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = rememberModalEntranceModifier(),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Icon(
                     imageVector = Icons.Default.CalendarMonth,
@@ -5800,7 +6391,8 @@ fun SelectCalendarAccountDialog(
                     text = "Filtro Account Calendario",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
             }
         },
@@ -5810,7 +6402,7 @@ fun SelectCalendarAccountDialog(
                     .fillMaxWidth()
                     .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Text(
                     text = "Scegli da quale account visualizzare e sincronizzare gli appuntamenti (es. account dello Studio Tecnico), escludendo gli altri account personali del telefono.",
@@ -5819,25 +6411,27 @@ fun SelectCalendarAccountDialog(
                 )
 
                 val isAllSelected = selectedCalendarId == null
+                val allCalInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = {
                         onSelectCalendar(null)
                         onDismiss()
                     },
+                    interactionSource = allCalInteraction,
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isAllSelected) semanticColors.brandSoft else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        if (isAllSelected) 1.5.dp else 0.5.dp,
-                        if (isAllSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (isAllSelected) semanticColors.brandSoft else MaterialTheme.colorScheme.surfaceContainer,
+                    border = if (isAllSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .emilPressScale(allCalInteraction)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(AppSpacing.Default),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -5872,30 +6466,32 @@ fun SelectCalendarAccountDialog(
                         text = "Nessun calendario di sistema rilevato o permessi non concessi.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 4.dp)
+                        modifier = Modifier.padding(vertical = AppSpacing.Micro)
                     )
                 } else {
                     availableCalendars.forEach { cal ->
                         val isSelected = selectedCalendarId == cal.id
+                        val calInteraction = remember { MutableInteractionSource() }
                         Surface(
                             onClick = {
                                 onSelectCalendar(cal)
                                 onDismiss()
                             },
+                            interactionSource = calInteraction,
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) semanticColors.brandSoft else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                if (isSelected) 1.5.dp else 0.5.dp,
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            color = if (isSelected) semanticColors.brandSoft else MaterialTheme.colorScheme.surfaceContainer,
+                            border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(calInteraction)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
+                                    .padding(AppSpacing.Default),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -5905,12 +6501,12 @@ fun SelectCalendarAccountDialog(
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                                     ) {
                                         Text(
                                             text = cal.name,
@@ -5931,34 +6527,32 @@ fun SelectCalendarAccountDialog(
 
                                         if (cal.isPrimary) {
                                             Surface(
-                                                shape = RoundedCornerShape(6.dp),
+                                                shape = RoundedCornerShape(AppSpacing.Tight),
                                                 color = semanticColors.successSoft
                                             ) {
                                                 Text(
                                                     text = "Principale",
-                                                    fontSize = 10.sp,
-                                                    color = semanticColors.success,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = semanticColors.onSuccessSoft,
                                                     fontWeight = FontWeight.Bold,
-                                                    softWrap = false,
                                                     maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                                                 )
                                             }
                                         }
 
                                         if (isOutlook) {
                                             Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = Color(0xFFE5F1FB)
+                                                shape = RoundedCornerShape(AppSpacing.Tight),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer
                                             ) {
                                                 Text(
                                                     text = "Outlook",
-                                                    fontSize = 10.sp,
-                                                    color = Color(0xFF0078D4),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
                                                     fontWeight = FontWeight.Bold,
-                                                    softWrap = false,
                                                     maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                                                 )
                                             }
                                         }
@@ -6004,32 +6598,31 @@ fun SelectCalendarAccountDialog(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(AppSpacing.Default),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(AppSpacing.Default),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF0078D4)),
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(AppSpacing.Tight))
+                                    .background(MaterialTheme.colorScheme.tertiary),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Email,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = MaterialTheme.colorScheme.onTertiary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -6048,37 +6641,51 @@ fun SelectCalendarAccountDialog(
                             }
                         }
 
-                        Text(
-                            text = "1. Con l'app Microsoft Outlook installata: apri Outlook > Impostazioni ⚙️ > tocca la tua email > attiva l'interruttore 'Sincronizza calendari'.\n2. Oppure aggiungi un account Exchange/Outlook nelle impostazioni di sistema del dispositivo.",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
+                            Text(
+                                text = "1. Con l’app Microsoft Outlook installata: apri Outlook > Impostazioni ⚙️ > tocca la tua email > attiva l’interruttore “Sincronizza calendari”.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "2. Oppure aggiungi un account Exchange/Outlook nelle impostazioni di sistema del dispositivo.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                         ) {
                             val pm = context.packageManager
                             val outlookIntent = pm.getLaunchIntentForPackage("com.microsoft.office.outlook")
 
                             if (outlookIntent != null) {
+                                val outlookInteraction = remember { MutableInteractionSource() }
                                 Button(
                                     onClick = {
                                         try {
                                             context.startActivity(outlookIntent)
                                         } catch (_: Throwable) {}
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0078D4)),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    interactionSource = outlookInteraction,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                    ),
+                                    shape = RoundedCornerShape(AppSpacing.Tight),
+                                    contentPadding = PaddingValues(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 44.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .emilPressScale(outlookInteraction)
                                 ) {
-                                    Text("Apri Outlook", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("Apri Outlook", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
 
+                            val addAccInteraction = remember { MutableInteractionSource() }
                             OutlinedButton(
                                 onClick = {
                                     val addAccountIntent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
@@ -6096,14 +6703,16 @@ fun SelectCalendarAccountDialog(
                                         } catch (_: Throwable) {}
                                     }
                                 },
-                                border = BorderStroke(1.dp, Color(0xFF0078D4)),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                interactionSource = addAccInteraction,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+                                shape = RoundedCornerShape(AppSpacing.Tight),
+                                contentPadding = PaddingValues(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 44.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .emilPressScale(addAccInteraction)
                             ) {
-                                Text("Aggiungi Account", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0078D4))
+                                Text("Aggiungi Account", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
                             }
                         }
                     }
@@ -6111,11 +6720,19 @@ fun SelectCalendarAccountDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            val closeCalInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onDismiss,
+                interactionSource = closeCalInteraction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .emilPressScale(closeCalInteraction)
+            ) {
                 Text("Chiudi", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
         },
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(AppSpacing.Medium)
     )
 }
 

@@ -5,12 +5,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.assistenteperitomobile.theme.AppSpacing
 import com.example.assistenteperitomobile.theme.LocalPeritoSemanticColors
 
 @Composable
@@ -39,18 +43,19 @@ fun PeritoEmptyErrorState(
     val colors = MaterialTheme.colorScheme
     val semantic = LocalPeritoSemanticColors.current
     val badgeBg = if (isError) colors.errorContainer else semantic.brandSoft
-    val iconTint = if (isError) colors.error else colors.primary
+    val iconTint = if (isError) colors.onErrorContainer else colors.primary
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AppSpacing.Medium, vertical = AppSpacing.Section),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .background(badgeBg),
             contentAlignment = Alignment.Center
@@ -59,10 +64,10 @@ fun PeritoEmptyErrorState(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(24.dp)
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(AppSpacing.Default))
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
@@ -70,7 +75,7 @@ fun PeritoEmptyErrorState(
             color = colors.onSurface,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(AppSpacing.Tight))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
@@ -78,9 +83,10 @@ fun PeritoEmptyErrorState(
             textAlign = TextAlign.Center
         )
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(AppSpacing.Medium))
             Button(
                 onClick = onAction,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isError) colors.error else colors.primary,

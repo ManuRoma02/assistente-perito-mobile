@@ -1,23 +1,29 @@
 package com.example.assistenteperitomobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +35,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -49,7 +57,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,26 +65,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.assistenteperitomobile.domain.CalendarEventItem
 import com.example.assistenteperitomobile.domain.PeritoCategoryDefinition
-import com.example.assistenteperitomobile.domain.PeritoEventCategory
 import com.example.assistenteperitomobile.domain.resolveEventCategoryVisuals
+import com.example.assistenteperitomobile.theme.AppSpacing
 import com.example.assistenteperitomobile.theme.LocalPeritoSemanticColors
+import com.example.assistenteperitomobile.theme.tabular
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -86,8 +94,9 @@ import java.util.Locale
 
 /**
  * Schermata Agenda Visiva: visualizza i sopralluoghi e le udienze in ordine cronologico
- * con indicatore di conflitto, promemoria nativi e pulsante diretto per avviare il navigatore Google Maps.
+ * con gerarchia luminanza Material 3, promemoria nativi, undo eliminazione e avvio Google Maps.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgendaVisivaScreen(
     uiState: PeritoUiState,
@@ -100,20 +109,39 @@ fun AgendaVisivaScreen(
     val semantic = LocalPeritoSemanticColors.current
     val haptic = LocalHapticFeedback.current
     val animationsEnabled = remember(context) { PeritoMotionTokens.areAnimationsEnabled(context) }
-    var eventToReschedule by remember { mutableStateOf<CalendarEventItem?>(null) }
+    var rescheduleEventId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCalendarAccountDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.hasCalendarPermission) {
+        if (!uiState.hasCalendarPermission) {
+            showCalendarAccountDialog = false
+        }
+    }
+
+    val eventToReschedule = remember(
+        rescheduleEventId,
+        uiState.todayEvents,
+        uiState.tomorrowEvents,
+        uiState.upcomingEvents
+    ) {
+        rescheduleEventId?.let { targetId ->
+            uiState.todayEvents.firstOrNull { it.id == targetId }
+                ?: uiState.tomorrowEvents.firstOrNull { it.id == targetId }
+                ?: uiState.upcomingEvents.firstOrNull { it.id == targetId }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshAllData()
     }
 
-    val today = remember { LocalDate.now() }
-    val tomorrow = remember(today) { today.plusDays(1) }
+    val today = remember(uiState.todayEvents, uiState.tomorrowEvents, uiState.upcomingEvents) { LocalDate.now() }
     val dayAfterTomorrow = remember(today) { today.plusDays(2) }
     val endOfWeek = remember(today) {
         today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
     }
 
-    // Calcolo giorni rimanenti della settimana corrente (da dopodomani fino a domenica corrente)
+    // Giorni rimanenti della settimana corrente (da dopodomani fino a domenica corrente)
     val remainingWeekDays = remember(today, endOfWeek) {
         val list = mutableListOf<LocalDate>()
         var d = dayAfterTomorrow
@@ -147,12 +175,10 @@ fun AgendaVisivaScreen(
         }
     }
 
-    // Eventi nei giorni rimanenti di questa settimana
     val currentWeekEvents = remember(otherEvents, remainingWeekDaysIso) {
         otherEvents.filter { it.startIso.take(10) in remainingWeekDaysIso }
     }
 
-    // Eventi della SETTIMANA SUCCESSIVA
     val nextWeekEvents = remember(otherEvents, nextWeekStartIso, nextWeekEndIso) {
         otherEvents.filter {
             val d = it.startIso.take(10)
@@ -160,251 +186,493 @@ fun AgendaVisivaScreen(
         }
     }
 
-    // Eventi oltre la settimana successiva
     val laterEvents = remember(otherEvents, nextWeekEndIso) {
         otherEvents.filter { it.startIso.take(10) > nextWeekEndIso }
     }
 
-    Column(
+    var lastPendingUndoTitle by remember { mutableStateOf("") }
+    LaunchedEffect(uiState.pendingUndoEvent) {
+        uiState.pendingUndoEvent?.let { lastPendingUndoTitle = it.titolo }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Card Informativa Agenda con sfondo uniforme semantico
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Header separato tramite luminanza surfaceContainerLow (senza BorderStroke)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Agenda Sopralluoghi",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val todayCount = uiState.todayEvents.size
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                         ) {
-                            if (todayCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
+                            Text(
+                                text = "Agenda Sopralluoghi",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val todayCount = uiState.todayEvents.size
                             Text(
                                 text = when (todayCount) {
                                     0 -> "Nessun sopralluogo per oggi"
                                     1 -> "1 sopralluogo in programma oggi"
                                     else -> "$todayCount sopralluoghi in programma oggi"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.tabular(),
                                 color = if (todayCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = if (todayCount > 0) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                        ) {
+                            val coroutineScope = rememberCoroutineScope()
+                            val refreshRotation = remember { Animatable(0f) }
+                            val refreshInteraction = remember { MutableInteractionSource() }
+                            val voiceInteraction = remember { MutableInteractionSource() }
+
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    coroutineScope.launch {
+                                        refreshRotation.animateTo(
+                                            targetValue = refreshRotation.value + 360f,
+                                            animationSpec = if (animationsEnabled) {
+                                                tween(
+                                                    durationMillis = 480,
+                                                    easing = FastOutSlowInEasing
+                                                )
+                                            } else {
+                                                snap()
+                                            }
+                                        )
+                                    }
+                                    viewModel.refreshAllData()
+                                },
+                                interactionSource = refreshInteraction,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(refreshInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Aggiorna Agenda",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .graphicsLayer { rotationZ = refreshRotation.value }
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onDirectVoiceClick()
+                                },
+                                interactionSource = voiceInteraction,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .emilPressScale(voiceInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(AppSpacing.Tight))
+                                Text(
+                                    text = "Detta Impegno",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val coroutineScope = rememberCoroutineScope()
-                        val refreshRotation = remember { Animatable(0f) }
+                    Spacer(Modifier.height(AppSpacing.Tight))
 
+                    if (!uiState.hasCalendarPermission) {
+                        val permActionInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = semantic.warningSoft,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = semantic.onWarningSoft,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (!uiState.hasNativeCalendarPermission) {
+                                            "Permessi mancanti. Salvataggio locale."
+                                        } else {
+                                            "Calendario scollegato. Salvataggio locale."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = semantic.onWarningSoft
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        if (!uiState.hasNativeCalendarPermission) {
+                                            onRequestCalendarPerm()
+                                        } else {
+                                            viewModel.connectCalendar()
+                                        }
+                                    },
+                                    interactionSource = permActionInteraction,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .emilPressScale(permActionInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                                ) {
+                                    Text(
+                                        text = if (!uiState.hasNativeCalendarPermission) "Attiva" else "Collega",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = semantic.onWarningSoft,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val accountInteraction = remember { MutableInteractionSource() }
                         Surface(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                coroutineScope.launch {
-                                    refreshRotation.animateTo(
-                                        targetValue = refreshRotation.value + 360f,
-                                        animationSpec = if (animationsEnabled) {
-                                            tween(
-                                                durationMillis = 480,
-                                                easing = FastOutSlowInEasing
-                                            )
-                                        } else {
-                                            snap()
+                                rescheduleEventId = null
+                                showCalendarAccountDialog = true
+                            },
+                            interactionSource = accountInteraction,
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .emilPressScale(accountInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FilterList,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Account:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    val accountLabel = remember(uiState.aiConfig.selectedCalendarName, uiState.aiConfig.selectedCalendarAccount) {
+                                        val name = uiState.aiConfig.selectedCalendarName
+                                        val acc = uiState.aiConfig.selectedCalendarAccount
+                                        when {
+                                            name == null -> "Tutti gli account"
+                                            acc.isNullOrBlank() || acc.equals(name, ignoreCase = true) -> name
+                                            else -> "$name ($acc)"
                                         }
+                                    }
+                                    Text(
+                                        text = accountLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
-                                viewModel.refreshAllData()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Aggiorna Agenda",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .graphicsLayer { rotationZ = refreshRotation.value }
+                                Text(
+                                    text = "Cambia ▾",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                        }
-
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onDirectVoiceClick()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Mic,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Detta Impegno", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
+            }
 
-                if (!uiState.hasCalendarPermission) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = semantic.warningSoft,
-                        border = BorderStroke(0.5.dp, semantic.warning),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = semantic.warning, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (!uiState.hasNativeCalendarPermission) {
-                                        "Permessi mancanti. Salvataggio locale."
-                                    } else {
-                                        "Calendario scollegato. Salvataggio locale."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = semantic.warning
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                    if (!uiState.hasNativeCalendarPermission) {
-                                        onRequestCalendarPerm()
-                                    } else {
-                                        viewModel.connectCalendar()
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = if (!uiState.hasNativeCalendarPermission) "Attiva" else "Collega",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        }
-                    }
+            val allAgendaEmpty = uiState.todayEvents.isEmpty() &&
+                uiState.tomorrowEvents.isEmpty() &&
+                currentWeekEvents.isEmpty() &&
+                nextWeekEvents.isEmpty() &&
+                laterEvents.isEmpty()
+
+            if (allAgendaEmpty) {
+                PeritoEmptyErrorState(
+                    icon = Icons.Default.CalendarMonth,
+                    title = "Agenda libera",
+                    subtitle = "Nessun sopralluogo o udienza in programma.",
+                    actionLabel = "Detta Impegno",
+                    onAction = {
+                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onDirectVoiceClick()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else {
+                val bottomContentPadding = if (uiState.pendingUndoEvent != null) {
+                    AppSpacing.Macro + AppSpacing.Medium
                 } else {
-                    var showCalendarAccountDialog by remember { mutableStateOf(false) }
-                    if (showCalendarAccountDialog) {
-                        SelectCalendarAccountDialog(
-                            availableCalendars = uiState.availableCalendars,
-                            selectedCalendarId = uiState.aiConfig.selectedCalendarId,
-                            onSelectCalendar = { viewModel.selectSystemCalendar(it) },
-                            onDismiss = { showCalendarAccountDialog = false }
+                    AppSpacing.Default
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = AppSpacing.Default,
+                        top = AppSpacing.Default,
+                        end = AppSpacing.Default,
+                        bottom = bottomContentPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Default)
+                ) {
+                    // Sezione OGGI
+                    item(key = "header_today") {
+                        SectionHeaderBadge(
+                            title = "OGGI",
+                            count = uiState.todayEvents.size,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
                         )
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            showCalendarAccountDialog = true
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FilterList,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Account: ",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                val accountLabel = remember(uiState.aiConfig.selectedCalendarName, uiState.aiConfig.selectedCalendarAccount) {
-                                    val name = uiState.aiConfig.selectedCalendarName
-                                    val acc = uiState.aiConfig.selectedCalendarAccount
-                                    when {
-                                        name == null -> "Tutti gli account"
-                                        acc.isNullOrBlank() || acc.equals(name, ignoreCase = true) -> name
-                                        else -> "$name ($acc)"
-                                    }
-                                }
-                                Text(
-                                    text = accountLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                    if (uiState.todayEvents.isEmpty()) {
+                        item(key = "empty_today") {
+                            EmptyEventPlaceholder(
+                                message = "Nessun impegno o sopralluogo fissato per oggi.",
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    } else {
+                        items(uiState.todayEvents, key = { "today_${it.id}" }) { ev ->
+                            AgendaEventCard(
+                                event = ev,
+                                isToday = true,
+                                onOpenMap = {
+                                    viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
+                                },
+                                onReschedule = { rescheduleEventId = ev.id },
+                                onDelete = { viewModel.deleteCalendarEvent(ev) },
+                                formattedTitle = viewModel.formatEventReference(ev),
+                                categories = uiState.aiConfig.categories,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    }
+
+                    // Sezione DOMANI
+                    item(key = "header_tomorrow") {
+                        SectionHeaderBadge(
+                            title = "DOMANI",
+                            count = uiState.tomorrowEvents.size,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                        )
+                    }
+
+                    if (uiState.tomorrowEvents.isEmpty()) {
+                        item(key = "empty_tomorrow") {
+                            EmptyEventPlaceholder(
+                                message = "Nessun sopralluogo programmato per domani.",
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    } else {
+                        items(uiState.tomorrowEvents, key = { "tomorrow_${it.id}" }) { ev ->
+                            AgendaEventCard(
+                                event = ev,
+                                isToday = false,
+                                onOpenMap = {
+                                    viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
+                                },
+                                onReschedule = { rescheduleEventId = ev.id },
+                                onDelete = { viewModel.deleteCalendarEvent(ev) },
+                                formattedTitle = viewModel.formatEventReference(ev),
+                                categories = uiState.aiConfig.categories,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    }
+
+                    // Sezione QUESTA SETTIMANA • GIORNI RIMANENTI
+                    if (remainingWeekDays.isNotEmpty()) {
+                        item(key = "header_this_week") {
+                            SectionHeaderBadge(
+                                title = "QUESTA SETTIMANA • GIORNI RIMANENTI",
+                                count = currentWeekEvents.size,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+
+                        remainingWeekDays.forEach { day ->
+                            val dayIso = day.toString()
+                            val dayLabel = dayFormatter.format(day).replaceFirstChar { it.uppercase(Locale.ITALIAN) }
+                            val dayEvents = currentWeekEvents.filter { it.startIso.take(10) == dayIso }
+
+                            item(key = "day_header_$dayIso") {
+                                DaySubHeaderBadge(
+                                    dayLabel = dayLabel,
+                                    eventCount = dayEvents.size,
+                                    modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
                                 )
                             }
+
+                            if (dayEvents.isEmpty()) {
+                                item(key = "day_empty_$dayIso") {
+                                    EmptyDaySlotPlaceholder(
+                                        dayName = dayLabel,
+                                        modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                                    )
+                                }
+                            } else {
+                                items(dayEvents, key = { "week_${dayIso}_${it.id}" }) { ev ->
+                                    AgendaEventCard(
+                                        event = ev,
+                                        isToday = false,
+                                        onOpenMap = {
+                                            viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
+                                        },
+                                        onReschedule = { rescheduleEventId = ev.id },
+                                        onDelete = { viewModel.deleteCalendarEvent(ev) },
+                                        formattedTitle = viewModel.formatEventReference(ev),
+                                        categories = uiState.aiConfig.categories,
+                                        modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Sezione SETTIMANA SUCCESSIVA
+                    item(key = "header_next_week") {
+                        Column(
+                            modifier = (if (animationsEnabled) Modifier.animateItem() else Modifier)
+                                .padding(top = AppSpacing.Micro),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                        ) {
+                            SectionHeaderBadge(
+                                title = "SETTIMANA SUCCESSIVA",
+                                count = nextWeekEvents.size,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                             Text(
-                                text = "Cambia ▾",
+                                text = "$nextWeekRangeLabel • Tocca per espandere i dettagli",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (nextWeekEvents.isEmpty()) {
+                        item(key = "empty_next_week") {
+                            EmptyEventPlaceholder(
+                                message = "Nessun sopralluogo programmato per la settimana successiva ($nextWeekRangeLabel).",
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    } else {
+                        items(nextWeekEvents, key = { "next_week_${it.id}" }) { ev ->
+                            NextWeekExpandableEventCard(
+                                event = ev,
+                                onOpenMap = {
+                                    viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
+                                },
+                                onReschedule = { rescheduleEventId = ev.id },
+                                onDelete = { viewModel.deleteCalendarEvent(ev) },
+                                formattedTitle = viewModel.formatEventReference(ev),
+                                categories = uiState.aiConfig.categories,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+                    }
+
+                    // Impegni oltre la settimana successiva
+                    if (laterEvents.isNotEmpty()) {
+                        item(key = "header_later") {
+                            SectionHeaderBadge(
+                                title = "SUCCESSIVI • OLTRE LA SETTIMANA SUCCESSIVA",
+                                count = laterEvents.size,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
+                            )
+                        }
+
+                        items(laterEvents, key = { "later_${it.id}" }) { ev ->
+                            AgendaEventCard(
+                                event = ev,
+                                isToday = false,
+                                onOpenMap = {
+                                    viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
+                                },
+                                onReschedule = { rescheduleEventId = ev.id },
+                                onDelete = { viewModel.deleteCalendarEvent(ev) },
+                                formattedTitle = viewModel.formatEventReference(ev),
+                                categories = uiState.aiConfig.categories,
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier
                             )
                         }
                     }
@@ -412,190 +680,77 @@ fun AgendaVisivaScreen(
             }
         }
 
-        val allAgendaEmpty = uiState.todayEvents.isEmpty() &&
-            uiState.tomorrowEvents.isEmpty() &&
-            currentWeekEvents.isEmpty() &&
-            nextWeekEvents.isEmpty() &&
-            laterEvents.isEmpty()
+        // Banner Undo animato per eliminazione evento
+        AnimatedVisibility(
+            visible = uiState.pendingUndoEvent != null,
+            enter = PeritoMotionTokens.modalEnter(animationsEnabled),
+            exit = PeritoMotionTokens.modalExit(animationsEnabled),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(AppSpacing.Default)
+        ) {
+            val undoTitle = uiState.pendingUndoEvent?.titolo ?: lastPendingUndoTitle
+            val undoInteraction = remember { MutableInteractionSource() }
+            val dismissInteraction = remember { MutableInteractionSource() }
 
-        if (allAgendaEmpty) {
-            PeritoEmptyErrorState(
-                icon = Icons.Default.CalendarMonth,
-                title = "Agenda libera",
-                subtitle = "Nessun sopralluogo o udienza in programma.",
-                actionLabel = "Detta Impegno",
-                onAction = {
-                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    onDirectVoiceClick()
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            // Timeline Giornaliera
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shadowElevation = AppSpacing.Tight,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Sezione OGGI
-                item(key = "header_today") {
-                    SectionHeaderBadge(
-                        title = "OGGI",
-                        count = uiState.todayEvents.size,
-                        color = MaterialTheme.colorScheme.primary
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = AppSpacing.Default, end = AppSpacing.Tight, top = AppSpacing.Tight, bottom = AppSpacing.Tight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
-                }
-
-                if (uiState.todayEvents.isEmpty()) {
-                    item(key = "empty_today") {
-                        EmptyEventPlaceholder(message = "Nessun impegno o sopralluogo fissato per oggi.")
-                    }
-                } else {
-                    items(uiState.todayEvents, key = { "today_${it.id}" }) { ev ->
-                        AgendaEventCard(
-                            event = ev,
-                            isToday = true,
-                            onOpenMap = {
-                                viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
-                            },
-                            onReschedule = { eventToReschedule = ev },
-                            onDelete = { viewModel.deleteCalendarEvent(ev) },
-                            formattedTitle = viewModel.formatEventReference(ev),
-                            categories = uiState.aiConfig.categories
-                        )
-                    }
-                }
-
-                // Sezione DOMANI
-                item(key = "header_tomorrow") {
-                    SectionHeaderBadge(
-                        title = "DOMANI",
-                        count = uiState.tomorrowEvents.size,
-                        color = MaterialTheme.colorScheme.primary
+                    Text(
+                        text = "Impegno rimosso: $undoTitle",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                }
-
-                if (uiState.tomorrowEvents.isEmpty()) {
-                    item(key = "empty_tomorrow") {
-                        EmptyEventPlaceholder(message = "Nessun sopralluogo programmato per domani.")
-                    }
-                } else {
-                    items(uiState.tomorrowEvents, key = { "tomorrow_${it.id}" }) { ev ->
-                        AgendaEventCard(
-                            event = ev,
-                            isToday = false,
-                            onOpenMap = {
-                                viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
-                            },
-                            onReschedule = { eventToReschedule = ev },
-                            onDelete = { viewModel.deleteCalendarEvent(ev) },
-                            formattedTitle = viewModel.formatEventReference(ev),
-                            categories = uiState.aiConfig.categories
-                        )
-                    }
-                }
-
-                // Sezione QUESTA SETTIMANA • GIORNI RIMANENTI (se ci sono giorni da dopodomani a domenica)
-                if (remainingWeekDays.isNotEmpty()) {
-                    item(key = "header_this_week") {
-                        SectionHeaderBadge(
-                            title = "QUESTA SETTIMANA • GIORNI RIMANENTI",
-                            count = currentWeekEvents.size,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    remainingWeekDays.forEach { day ->
-                        val dayIso = day.toString()
-                        val dayLabel = dayFormatter.format(day).replaceFirstChar { it.uppercase(Locale.ITALIAN) }
-                        val dayEvents = currentWeekEvents.filter { it.startIso.take(10) == dayIso }
-
-                        item(key = "day_header_$dayIso") {
-                            DaySubHeaderBadge(
-                                dayLabel = dayLabel,
-                                eventCount = dayEvents.size
-                            )
-                        }
-
-                        if (dayEvents.isEmpty()) {
-                            item(key = "day_empty_$dayIso") {
-                                EmptyDaySlotPlaceholder(dayName = dayLabel)
-                            }
-                        } else {
-                            items(dayEvents, key = { "week_${dayIso}_${it.id}" }) { ev ->
-                                AgendaEventCard(
-                                    event = ev,
-                                    isToday = false,
-                                    onOpenMap = {
-                                        viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
-                                    },
-                                    onReschedule = { eventToReschedule = ev },
-                                    onDelete = { viewModel.deleteCalendarEvent(ev) },
-                                    formattedTitle = viewModel.formatEventReference(ev),
-                                    categories = uiState.aiConfig.categories
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Sezione SETTIMANA SUCCESSIVA (Card compatte ed espandibili al tap con fisica a molla Emil Kowalski)
-                item(key = "header_next_week") {
-                    Column(modifier = Modifier.padding(top = 4.dp)) {
-                        SectionHeaderBadge(
-                            title = "SETTIMANA SUCCESSIVA",
-                            count = nextWeekEvents.size,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    TextButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            viewModel.undoDeleteCalendarEvent()
+                        },
+                        interactionSource = undoInteraction,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .emilPressScale(undoInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                    ) {
                         Text(
-                            text = "$nextWeekRangeLabel • Tocca per espandere i dettagli",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp)
+                            text = "Annulla",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
-                }
-
-                if (nextWeekEvents.isEmpty()) {
-                    item(key = "empty_next_week") {
-                        EmptyEventPlaceholder(message = "Nessun sopralluogo programmato per la settimana successiva ($nextWeekRangeLabel).")
-                    }
-                } else {
-                    items(nextWeekEvents, key = { "next_week_${it.id}" }) { ev ->
-                        NextWeekExpandableEventCard(
-                            event = ev,
-                            onOpenMap = {
-                                viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
-                            },
-                            onReschedule = { eventToReschedule = ev },
-                            onDelete = { viewModel.deleteCalendarEvent(ev) },
-                            formattedTitle = viewModel.formatEventReference(ev),
-                            categories = uiState.aiConfig.categories
-                        )
-                    }
-                }
-
-                // Se ci sono ulteriori impegni oltre la settimana successiva
-                if (laterEvents.isNotEmpty()) {
-                    item(key = "header_later") {
-                        SectionHeaderBadge(
-                            title = "SUCCESSIVI • OLTRE LA SETTIMANA SUCCESSIVA",
-                            count = laterEvents.size,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    items(laterEvents, key = { "later_${it.id}" }) { ev ->
-                        AgendaEventCard(
-                            event = ev,
-                            isToday = false,
-                            onOpenMap = {
-                                viewModel.calendarRepo.launchGoogleMaps(context, ev.luogo)
-                            },
-                            onReschedule = { eventToReschedule = ev },
-                            onDelete = { viewModel.deleteCalendarEvent(ev) },
-                            formattedTitle = viewModel.formatEventReference(ev),
-                            categories = uiState.aiConfig.categories
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            viewModel.dismissPendingUndoEvent()
+                        },
+                        interactionSource = dismissInteraction,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .emilPressScale(dismissInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Chiudi avviso annulla",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -603,11 +758,20 @@ fun AgendaVisivaScreen(
         }
     }
 
+    if (showCalendarAccountDialog && uiState.hasCalendarPermission && eventToReschedule == null) {
+        SelectCalendarAccountDialog(
+            availableCalendars = uiState.availableCalendars,
+            selectedCalendarId = uiState.aiConfig.selectedCalendarId,
+            onSelectCalendar = { viewModel.selectSystemCalendar(it) },
+            onDismiss = { showCalendarAccountDialog = false }
+        )
+    }
+
     eventToReschedule?.let { ev ->
         RescheduleAppointmentDialog(
             event = ev,
             availableCategories = uiState.aiConfig.categories,
-            onDismiss = { eventToReschedule = null },
+            onDismiss = { rescheduleEventId = null },
             onConfirm = { newTitle, newCategory, newStartIso, newEndIso, newNotes ->
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                 viewModel.updateCalendarEvent(
@@ -619,36 +783,47 @@ fun AgendaVisivaScreen(
                     newNotes = newNotes,
                     notifyInChat = true
                 )
-                eventToReschedule = null
+                rescheduleEventId = null
             }
         )
     }
 }
 
 @Composable
-fun SectionHeaderBadge(title: String, count: Int, color: Color) {
+fun SectionHeaderBadge(
+    title: String,
+    count: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val semantic = LocalPeritoSemanticColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(vertical = 4.dp)
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+        modifier = modifier.padding(vertical = AppSpacing.Micro)
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            ),
             color = color
         )
         Surface(
             shape = CircleShape,
-            color = color.copy(alpha = 0.15f),
-            modifier = Modifier.size(20.dp)
+            color = if (color == MaterialTheme.colorScheme.primary) semantic.brandSoft else color.copy(alpha = 0.14f),
+            modifier = Modifier.defaultMinSize(minWidth = 24.dp, minHeight = 24.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
+            ) {
                 Text(
                     text = count.toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
                     fontWeight = FontWeight.Bold,
-                    color = color,
-                    fontSize = 10.5.sp
+                    color = color
                 )
             }
         }
@@ -656,11 +831,12 @@ fun SectionHeaderBadge(title: String, count: Int, color: Color) {
 }
 
 /**
- * Card compatta ed espandibile per gli appuntamenti della settimana successiva (/emilkowalski-animation).
- * - Default: compresso, mostra solo i dettagli essenziali (orario, giorno, categoria e titolo sintetico).
- * - Al tap: espansione fluida a molla su GPU (animateContentSize + rotazione chevron 180° su graphicsLayer)
- *   rivelando indirizzo completo, Google Maps, cliente, note e azioni Modifica/Elimina.
+ * Card compatta ed espandibile per gli appuntamenti della settimana successiva.
+ * - Default: compresso, mostra orario, giorno, categoria e titolo sintetico (max 2 righe).
+ * - Al tap: espansione animata con `AnimatedVisibility` + rotazione chevron su `graphicsLayer`,
+ *   rivelando cliente, note, indirizzo completo, Google Maps e azioni Modifica/Elimina.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NextWeekExpandableEventCard(
     event: CalendarEventItem,
@@ -668,7 +844,8 @@ fun NextWeekExpandableEventCard(
     onReschedule: () -> Unit,
     onDelete: () -> Unit,
     formattedTitle: String? = null,
-    categories: List<PeritoCategoryDefinition> = emptyList()
+    categories: List<PeritoCategoryDefinition> = emptyList(),
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val semantic = LocalPeritoSemanticColors.current
@@ -688,7 +865,8 @@ fun NextWeekExpandableEventCard(
     val dateLabel = remember(dateIso) {
         runCatching {
             val d = LocalDate.parse(dateIso)
-            d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.ITALIAN)).replaceFirstChar { it.uppercase(Locale.ITALIAN) }
+            d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.ITALIAN))
+                .replaceFirstChar { it.uppercase(Locale.ITALIAN) }
         }.getOrDefault(dateIso)
     }
 
@@ -704,16 +882,11 @@ fun NextWeekExpandableEventCard(
             isExpanded = !isExpanded
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            if (isExpanded) 1.dp else 0.5.dp,
-            if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline
-        ),
-        shadowElevation = if (isExpanded) 2.dp else 0.5.dp,
-        modifier = Modifier
+        shape = RoundedCornerShape(16.dp),
+        color = if (isExpanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+        modifier = modifier
             .fillMaxWidth()
-            .cartoonPressSquash(interactionSource, pressedScaleY = 0.97f, squashScaleX = 1.015f)
+            .emilPressScale(interactionSource, pressedScale = PeritoMotionTokens.PRESS_SCALE)
             .animateContentSize(
                 animationSpec = if (animationsEnabled) PeritoMotionTokens.contentSizeSpring else snap()
             )
@@ -721,72 +894,68 @@ fun NextWeekExpandableEventCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(AppSpacing.Default)
         ) {
             // RIGA PRINCIPALE (Sintetica - Sempre Visibile)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
-                // Pillola di accento verticale primaria
                 Box(
                     modifier = Modifier
-                        .width(3.5.dp)
-                        .height(34.dp)
+                        .width(4.dp)
+                        .height(32.dp)
                         .background(
                             color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(2.dp)
+                            shape = RoundedCornerShape(4.dp)
                         )
                 )
 
-                // Informazioni essenziali
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isExpanded) {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
                         ) {
                             Text(
                                 text = "$dateLabel • $startTime-$endTime",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 11.sp
+                                modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                             )
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = semantic.brandSoft,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                            shape = RoundedCornerShape(8.dp),
+                            color = semantic.brandSoft
                         ) {
                             Text(
                                 text = "$catEmoji $catName",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 10.5.sp
+                                modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                             )
                         }
                     }
 
-                    // Titolo sintetico
                     Text(
                         text = formattedTitle ?: event.titolo,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.1).sp
-                        ),
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (isExpanded) Int.MAX_VALUE else 1,
+                        maxLines = if (isExpanded) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -794,7 +963,7 @@ fun NextWeekExpandableEventCard(
                 // Chevron rotante senza reflow di layout (GPU graphicsLayer)
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(24.dp)
                         .graphicsLayer { rotationZ = chevronRotation },
                     contentAlignment = Alignment.Center
                 ) {
@@ -807,130 +976,201 @@ fun NextWeekExpandableEventCard(
                 }
             }
 
-            // DETTAGLI COMPLETI (Visibili solo se espanso)
-            if (isExpanded) {
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.6.dp)
-                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                )
-                Spacer(Modifier.height(10.dp))
-
-                // Cliente (se specificato e significativo)
-                if (event.cliente.isNotBlank() && event.cliente != "Cliente" && !event.cliente.equals(event.titolo, ignoreCase = true) && !event.cliente.equals(event.categoria, ignoreCase = true)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                        Text(
-                            text = "Cliente: ${event.cliente}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
+            // DETTAGLI COMPLETI (AnimatedVisibility)
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = if (animationsEnabled) {
+                    expandVertically(animationSpec = PeritoMotionTokens.contentSizeSpring) +
+                        fadeIn(animationSpec = PeritoMotionTokens.gentleFade)
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) {
+                    shrinkVertically(animationSpec = PeritoMotionTokens.contentSizeSpring) +
+                        fadeOut(animationSpec = PeritoMotionTokens.gentleFade)
+                } else {
+                    ExitTransition.None
                 }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(AppSpacing.Default))
 
-                // Note personali
-                if (event.note.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Description,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp).padding(top = 1.dp)
-                        )
-                        Text(
-                            text = event.note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val hasCliente = event.cliente.isNotBlank() &&
+                        event.cliente != "Cliente" &&
+                        !event.cliente.equals(event.titolo, ignoreCase = true) &&
+                        !event.cliente.equals(event.categoria, ignoreCase = true)
+                    val hasNote = event.note.isNotBlank()
+
+                    if (hasCliente || hasNote) {
+                        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
+                            if (hasCliente) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Cliente: ${event.cliente}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (hasNote) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = event.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(AppSpacing.Default))
                     }
-                    Spacer(Modifier.height(8.dp))
-                }
 
-                // Indirizzo e Google Maps
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    // Indirizzo e Google Maps
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = event.luogo,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (event.luogo.isNotBlank() && event.luogo != "Da definire") {
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onOpenMap()
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                            modifier = Modifier.height(28.dp)
+                        Row(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = event.luogo,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (event.luogo.isNotBlank() && event.luogo != "Da definire") {
+                            val mapsInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onOpenMap()
+                                },
+                                interactionSource = mapsInteraction,
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .emilPressScale(mapsInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
                             ) {
-                                Icon(Icons.Default.Map, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Google Maps", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Map,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Google Maps",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(AppSpacing.Default))
 
-                // Pulsanti Azione Modifica ed Elimina
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            onReschedule()
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    // Pulsanti Azione Modifica ed Elimina
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Modifica", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                        val editInteraction = remember { MutableInteractionSource() }
+                        val deleteInteraction = remember { MutableInteractionSource() }
 
-                    Spacer(Modifier.width(4.dp))
+                        TextButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                onReschedule()
+                            },
+                            interactionSource = editInteraction,
+                            contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .emilPressScale(editInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(AppSpacing.Micro))
+                            Text(
+                                text = "Modifica",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
 
-                    TextButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.Reject)
-                            onDelete()
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f), modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Elimina", color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(AppSpacing.Tight))
+
+                        TextButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Reject)
+                                onDelete()
+                            },
+                            interactionSource = deleteInteraction,
+                            contentPadding = PaddingValues(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .emilPressScale(deleteInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(AppSpacing.Micro))
+                            Text(
+                                text = "Elimina",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -938,6 +1178,7 @@ fun NextWeekExpandableEventCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgendaEventCard(
     event: CalendarEventItem,
@@ -946,7 +1187,8 @@ fun AgendaEventCard(
     onReschedule: () -> Unit,
     onDelete: () -> Unit,
     formattedTitle: String? = null,
-    categories: List<PeritoCategoryDefinition> = emptyList()
+    categories: List<PeritoCategoryDefinition> = emptyList(),
+    modifier: Modifier = Modifier
 ) {
     val semantic = LocalPeritoSemanticColors.current
     val haptic = LocalHapticFeedback.current
@@ -966,260 +1208,323 @@ fun AgendaEventCard(
         },
         interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            if (isToday) 1.dp else 0.5.dp,
-            if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline
-        ),
-        shadowElevation = if (isToday) 2.dp else 0.5.dp,
-        modifier = Modifier
+        color = if (isToday) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+        modifier = modifier
             .fillMaxWidth()
-            .emilPressScale(interactionSource)
+            .emilPressScale(interactionSource, pressedScale = PeritoMotionTokens.PRESS_SCALE)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(AppSpacing.Default),
             verticalAlignment = Alignment.Top
         ) {
-            // Apple Calendar vertical accent pill
             Box(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(52.dp)
+                    .height(48.dp)
                     .background(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(2.dp)
+                        color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = RoundedCornerShape(4.dp)
                     )
             )
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(AppSpacing.Tight))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Orario + Data + Pulsanti Modifica ed Elimina
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // GRUPPO 1: Orario + Azioni + Categoria + Titolo (spazi interni 4-8dp)
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.Schedule,
-                            contentDescription = null,
-                            tint = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        FlowRow(
+                            modifier = Modifier.weight(1f, fill = false),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "$startTime - $endTime",
+                                    style = MaterialTheme.typography.titleMedium.tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (!isToday) {
+                                Text(
+                                    text = "($dateLabel)",
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                        ) {
+                            val editInteraction = remember { MutableInteractionSource() }
+                            val deleteInteraction = remember { MutableInteractionSource() }
+
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onReschedule()
+                                },
+                                interactionSource = editInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(editInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Modifica orario",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.Reject)
+                                    onDelete()
+                                },
+                                interactionSource = deleteInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .emilPressScale(deleteInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Rimuovi appuntamento",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = semantic.brandSoft
+                    ) {
                         Text(
-                            text = "$startTime - $endTime",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                letterSpacing = (-0.2).sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            text = "$catEmoji $catName",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                         )
-                        if (!isToday) {
-                            Text(
-                                text = "($dateLabel)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onReschedule()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Edit,
-                                contentDescription = "Modifica orario",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.Reject)
-                                onDelete()
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "Rimuovi appuntamento",
-                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                // Categoria Badge
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
-                ) {
                     Text(
-                        text = "$catEmoji $catName",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        fontSize = 11.sp
+                        text = formattedTitle ?: event.titolo,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(Modifier.height(4.dp))
+                // GRUPPO 2: Metadata (Cliente + Note) separato >= 2x (16dp)
+                val hasCliente = event.cliente.isNotBlank() &&
+                    event.cliente != "Cliente" &&
+                    !event.cliente.equals(event.titolo, ignoreCase = true) &&
+                    !event.cliente.equals(event.categoria, ignoreCase = true)
+                val hasNote = event.note.isNotBlank()
 
-                // Titolo
-                Text(
-                    text = formattedTitle ?: event.titolo,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.1).sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                // Cliente (mostrato solo se specificato e diverso da titolo e categoria)
-                if (event.cliente.isNotBlank() && event.cliente != "Cliente" && !event.cliente.equals(event.titolo, ignoreCase = true) && !event.cliente.equals(event.categoria, ignoreCase = true)) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(text = event.cliente, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                // Note personali per il calendario (se presenti)
-                if (event.note.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp).padding(top = 1.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = event.note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Luogo & Pulsante Google Maps
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = event.luogo,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (event.luogo.isNotBlank() && event.luogo != "Da definire") {
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                onOpenMap()
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                            modifier = Modifier.height(28.dp)
-                        ) {
+                if (hasCliente || hasNote) {
+                    Spacer(Modifier.height(AppSpacing.Default))
+                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro)) {
+                        if (hasCliente) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
                             ) {
-                                Icon(Icons.Default.Map, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Google Maps", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(
+                                    imageVector = Icons.Default.Person,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = event.cliente,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (hasNote) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = event.note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
 
-                // Promemoria automatici
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = semantic.success, modifier = Modifier.size(12.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "Promemoria automatici attivi (24h, 1h, 30m prima)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = semantic.success
-                    )
+                // GRUPPO 3: Luogo, Google Maps e Promemoria (separazione >= 2x = 16dp)
+                Spacer(Modifier.height(AppSpacing.Default))
+
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = event.luogo,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (event.luogo.isNotBlank() && event.luogo != "Da definire") {
+                            val mapsInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    onOpenMap()
+                                },
+                                interactionSource = mapsInteraction,
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isToday) {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .emilPressScale(mapsInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Map,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Google Maps",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.Micro)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = semantic.success,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Promemoria automatici attivi (24h, 1h, 30m prima)",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = semantic.success
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DaySubHeaderBadge(
     dayLabel: String,
-    eventCount: Int
+    eventCount: Int,
+    modifier: Modifier = Modifier
 ) {
     val semantic = LocalPeritoSemanticColors.current
-    Row(
-        modifier = Modifier
+    FlowRow(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(top = AppSpacing.Tight, bottom = AppSpacing.Micro),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.Micro),
+        itemVerticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             Icon(
                 imageVector = Icons.Default.CalendarToday,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = dayLabel,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
         if (eventCount > 0) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                color = semantic.brandSoft
             ) {
                 Text(
                     text = if (eventCount == 1) "1 sopralluogo" else "$eventCount sopralluoghi",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabular(),
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                 )
             }
         } else {
@@ -1233,26 +1538,28 @@ fun DaySubHeaderBadge(
 }
 
 @Composable
-fun EmptyDaySlotPlaceholder(dayName: String) {
+fun EmptyDaySlotPlaceholder(
+    dayName: String,
+    modifier: Modifier = Modifier
+) {
     val semantic = LocalPeritoSemanticColors.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             Icon(
                 imageVector = Icons.Default.Schedule,
                 contentDescription = null,
                 tint = semantic.labelTertiary,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = "Nessun sopralluogo programmato per $dayName",
@@ -1264,18 +1571,20 @@ fun EmptyDaySlotPlaceholder(dayName: String) {
 }
 
 @Composable
-fun EmptyEventPlaceholder(message: String) {
+fun EmptyEventPlaceholder(
+    message: String,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth()
     ) {
         Text(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier.padding(AppSpacing.Default)
         )
     }
 }

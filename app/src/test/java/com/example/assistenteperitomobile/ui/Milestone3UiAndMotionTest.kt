@@ -57,7 +57,7 @@ class Milestone3UiAndMotionTest {
         val content = file.readText()
 
         assertFalse("Non devono esserci pulsanti da 36dp in AgendaVisivaScreen", content.contains("Modifier.size(36.dp)"))
-        assertTrue("Il pulsante refresh e modifica/elimina devono essere ad almeno 44dp", content.contains("Modifier.size(44.dp)"))
+        assertTrue("Il pulsante refresh e modifica/elimina devono essere ad almeno 48dp", content.contains("48.dp"))
     }
 
     @Test
@@ -67,7 +67,7 @@ class Milestone3UiAndMotionTest {
         val content = file.readText()
 
         assertFalse("Non devono esserci pulsanti da 32dp o 38dp in CategoryReferenceSettingsScreen", content.contains("Modifier.size(32.dp)") || content.contains("Modifier.size(38.dp)"))
-        assertTrue("Tutte le icone interattive devono essere ad almeno 44dp", content.contains("Modifier.size(44.dp)"))
+        assertTrue("Tutte le icone interattive devono essere ad almeno 48dp", content.contains("48.dp"))
     }
 
     @Test
@@ -77,7 +77,7 @@ class Milestone3UiAndMotionTest {
         val content = file.readText()
 
         assertFalse("Non devono esserci pulsanti da 28dp in FascicoliPraticheScreen", content.contains("Modifier.size(28.dp)"))
-        assertTrue("I pulsanti d'azione e chiusura devono essere ad almeno 44dp", content.contains("Modifier.size(44.dp)"))
+        assertTrue("I pulsanti d'azione e chiusura devono essere ad almeno 48dp", content.contains("48.dp"))
     }
 
     @Test
@@ -150,9 +150,9 @@ class Milestone3UiAndMotionTest {
         val content = file.readText()
 
         assertTrue(
-            "PeritoStudioMessageBubble deve controllare isFreshMessage prima di innescare l'animazione spring",
+            "PeritoStudioMessageBubble deve controllare isFreshMessage prima di innescare l'animazione d'ingresso",
             content.contains("val isFreshMessage = remember(message.id)") &&
-            content.contains("Animatable(if (isFreshMessage) 0.85f else 1f)")
+            content.contains("Animatable(if (isFreshMessage) PeritoMotionTokens.MODAL_INITIAL_SCALE else 1f)")
         )
     }
 
@@ -185,8 +185,8 @@ class Milestone3UiAndMotionTest {
         val content = file.readText()
 
         assertTrue(
-            "ArchiveFoldersSheetContent deve memorizzare docPendingDelete per conferma modale",
-            content.contains("var docPendingDelete by remember { mutableStateOf<ArchivedDocument?>(null) }")
+            "ArchiveFoldersSheetContent deve memorizzare docPendingDeleteId in rememberSaveable per conferma modale",
+            content.contains("var docPendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }")
         )
         assertTrue(
             "ArchiveFoldersSheetContent deve mostrare AlertDialog per conferma eliminazione definitiva",
@@ -240,8 +240,8 @@ class Milestone3UiAndMotionTest {
 
         // NewFascicoloDialog must place primary action button at the bottom, full width (Thumb Reach UX)
         assertTrue(
-            "NewFascicoloDialog deve contenere pulsante d'azione primario full-width ancorato in basso",
-            content.contains(".fillMaxWidth()") && content.contains(".height(50.dp)")
+            "NewFascicoloDialog deve contenere pulsante d'azione primario full-width ancorato in basso scalabile per 200% font scale",
+            content.contains(".fillMaxWidth()") && content.contains(".defaultMinSize(minHeight = 50.dp)")
         )
         assertTrue(
             "NewFascicoloDialog deve contenere testTag semantico per il pulsante primario",

@@ -1,10 +1,10 @@
 {
-  "latestVersionCode": 24,
-  "latestVersionName": "1.0.23",
-  "downloadUrl": "https://github.com/ManuRoma02/assistente-perito-mobile/releases/download/v1.0.23/app-release.apk",
-  "releaseNotes": "• **Dark Mode & UI**: tema scuro completo, Edge-to-Edge e chip **Fascicolo** attivo.\n• **Streaming AI**: risposta **LLM** in tempo reale e stabilità servizi background.\n• **Sicurezza & OTA**: verifica firma/SHA-256 fail-closed e anti-downgrade HTTPS.\n• **Camera & Motion**: analisi nitidezza live, **Predictive Back** e transizioni fluide.",
+  "latestVersionCode": 25,
+  "latestVersionName": "1.0.24",
+  "downloadUrl": "https://github.com/ManuRoma02/assistente-perito-mobile/releases/download/v1.0.24/app-release.apk",
+  "releaseNotes": "• **UI & Dark Mode**: scala **8dp**, contrasto **WCAG AA** e niente flash all’avvio.\n• **Motion & Feedback**: transizioni **0.97**, shake errori e supporto **Reduced Motion**.\n• **Ergonomia & Undo**: target **48dp**, scala **200%** e ripristino **Agenda**.\n• **Stabilità & Audio**: guardie **Idempotenza**, camera **Raffica** persistente e fix **OTA**.",
   "mandatory": false,
-  "publishedAt": "2026-11-25T13:31:12Z",
-  "sha256": "bc087cf50a491ffa147389dc809b00a152384cf7011d558ffac9fa4ad191e4bb",
-  "fileSize": 23017342
+  "publishedAt": "2026-12-16T18:43:50Z",
+  "sha256": "78b277129934acc62da92dc3700475c70f66176b0ecef010260106ee3e4b875b",
+  "fileSize": 23085798
 }

@@ -61,6 +61,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -69,6 +70,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -123,7 +126,9 @@ data class PeritoUiState(
     val isReasoningFallback: Boolean = false,
     val effectiveReasoningModelLabel: String = "",
     val easterEggMessage: String? = null,
-    val openArchiveSheetRequested: Boolean = false
+    val openArchiveSheetRequested: Boolean = false,
+    val pendingUndoEvent: CalendarEventItem? = null,
+    val missingModelsForActiveConfig: List<DownloadableAiModel> = emptyList()
 )
 
 class PeritoViewModel(application: Application) : AndroidViewModel(application) {
@@ -143,7 +148,10 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     private var activeDownloadJob: Job? = null
     private var refreshJob: Job? = null
     private var archiveSearchDebounceJob: Job? = null
+    private var undoClearJob: Job? = null
     private val activeProcessingCount = AtomicInteger(0)
+    private val idempotencyGuard = SubmitIdempotencyGuard()
+    private val configWriteMutex = Mutex()
 
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e("PeritoViewModel", "Unhandled coroutine exception in appScope", throwable)
@@ -219,6 +227,7 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                 downloadedModelIds = downloadedIds,
                 isReasoningReady = reasoningReady,
                 areAllModelsReady = allReady,
+                missingModelsForActiveConfig = getMissingModelsForActiveConfig(loadedConfig),
                 statusBanner = purgeBanner ?: it.statusBanner,
                 currentAppVersionName = vName,
                 currentAppVersionCode = vCode
@@ -266,7 +275,9 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
         val availableCals: List<SystemCalendarInfo>,
         val events: List<CalendarEventItem>,
         val downloadedModelIds: Set<String>,
-        val modelResolution: ReasoningModelResolution
+        val modelResolution: ReasoningModelResolution,
+        val allModelsReady: Boolean,
+        val missingModels: List<DownloadableAiModel>
     )
 
     fun refreshAllData() {
@@ -310,6 +321,8 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
 
                 val downloaded = computeDownloadedModelIds()
                 val resolution = aiEngine.resolveReasoningModel(currentConfig)
+                val allReady = modelDownloadManager.areAllModelsDownloaded(currentConfig.mediaPipeModelPath)
+                val missingModels = getMissingModelsForActiveConfig(currentConfig)
 
                 RefreshDataBundle(
                     docs = docs,
@@ -318,7 +331,9 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                     availableCals = cals,
                     events = events,
                     downloadedModelIds = downloaded,
-                    modelResolution = resolution
+                    modelResolution = resolution,
+                    allModelsReady = allReady,
+                    missingModels = missingModels
                 )
             }
 
@@ -340,9 +355,7 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
             }
             val next30Days = bundle.events.filter { it.startMillis >= nowMillis - 3_600_000L }
 
-            val customPath = currentConfig.mediaPipeModelPath
             val reasoningReady = bundle.modelResolution.resolvedFile != null
-            val allReady = modelDownloadManager.areAllModelsDownloaded(customPath)
 
             if (calendarRepo.hasNativeCalendarPermissions()) {
                 registerCalendarObserver()
@@ -363,7 +376,8 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                     isReasoningReady = reasoningReady,
                     isReasoningFallback = bundle.modelResolution.isFallback,
                     effectiveReasoningModelLabel = bundle.modelResolution.effectiveLabel,
-                    areAllModelsReady = allReady
+                    areAllModelsReady = bundle.allModelsReady,
+                    missingModelsForActiveConfig = bundle.missingModels
                 )
             }
         }
@@ -489,6 +503,9 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        if (voiceDurationSeconds == null && !idempotencyGuard.tryAcquireWithCooldown("send:$text", 600L)) {
+            return
+        }
 
         // OBBLIGATORIO: senza il modello di Reasoning scaricato, l'app non esegue alcuna azione!
         if (!requireReasoningModelReady(text)) return
@@ -953,22 +970,28 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
      * Risolve un conflitto sostituendo l'appuntamento precedente con quello nuovo.
      */
     fun resolveConflictReplace(messageId: String, conflictState: PendingConflictState) {
+        val lockKey = "conflict:$messageId"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
         viewModelScope.launch {
-            val catFormat = getCategoryFormat(conflictState.proposed.categoria.ifBlank { conflictState.proposed.titolo })
-            val created = calendarRepo.replaceConflictsAndCreate(
-                conflicts = conflictState.conflictingEvents,
-                proposed = conflictState.proposed,
-                format = catFormat
-            )
-            lastCreatedEvent = created
-            clearConflictButtonsOnMessage(messageId)
-            refreshAllData()
-            appendAssistantMessage(
-                buildConfirmationChatMessage(
-                    created,
-                    prefix = "🔄 **Appuntamento precedente sostituito con successo!**\n\n"
+            try {
+                val catFormat = getCategoryFormat(conflictState.proposed.categoria.ifBlank { conflictState.proposed.titolo })
+                val created = calendarRepo.replaceConflictsAndCreate(
+                    conflicts = conflictState.conflictingEvents,
+                    proposed = conflictState.proposed,
+                    format = catFormat
                 )
-            )
+                lastCreatedEvent = created
+                clearConflictButtonsOnMessage(messageId)
+                refreshAllData()
+                appendAssistantMessage(
+                    buildConfirmationChatMessage(
+                        created,
+                        prefix = "🔄 **Appuntamento precedente sostituito con successo!**\n\n"
+                    )
+                )
+            } finally {
+                idempotencyGuard.release(lockKey)
+            }
         }
     }
 
@@ -976,18 +999,24 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
      * Risolve un conflitto forzando l'inserimento dell'appuntamento accanto a quello esistente.
      */
     fun resolveConflictForce(messageId: String, conflictState: PendingConflictState) {
+        val lockKey = "conflict:$messageId"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
         viewModelScope.launch {
-            val catFormat = getCategoryFormat(conflictState.proposed.categoria.ifBlank { conflictState.proposed.titolo })
-            val created = calendarRepo.createEvent(conflictState.proposed, catFormat)
-            lastCreatedEvent = created
-            clearConflictButtonsOnMessage(messageId)
-            refreshAllData()
-            appendAssistantMessage(
-                buildConfirmationChatMessage(
-                    created,
-                    prefix = "⚠️ **Appuntamento inserito comunque (in sovrapposizione):**\n\n"
+            try {
+                val catFormat = getCategoryFormat(conflictState.proposed.categoria.ifBlank { conflictState.proposed.titolo })
+                val created = calendarRepo.createEvent(conflictState.proposed, catFormat)
+                lastCreatedEvent = created
+                clearConflictButtonsOnMessage(messageId)
+                refreshAllData()
+                appendAssistantMessage(
+                    buildConfirmationChatMessage(
+                        created,
+                        prefix = "⚠️ **Appuntamento inserito comunque (in sovrapposizione):**\n\n"
+                    )
                 )
-            )
+            } finally {
+                idempotencyGuard.release(lockKey)
+            }
         }
     }
 
@@ -1094,6 +1123,10 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                     explicitType = "CAMERA_SCAN",
                     fascicoloId = fascicoloId ?: _uiState.value.activeFascicoloId ?: _uiState.value.selectedFascicoloId
                 )
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                Log.e("PeritoViewModel", "Errore elaborazione foto camera", e)
+                _uiState.update { it.copy(statusBanner = "⚠️ Errore elaborazione foto: ${e.localizedMessage ?: "riprova"}") }
             } finally {
                 runCatching { bitmap.recycle() }
                 if (activeProcessingCount.decrementAndGet() <= 0) {
@@ -1179,6 +1212,10 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
                 notifyOrStopBackgroundService("📸 Raffica Salvata", "${archivedList.size} foto archiviate con successo")
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                Log.e("PeritoViewModel", "Errore elaborazione raffica camera", e)
+                _uiState.update { it.copy(statusBanner = "⚠️ Errore salvataggio raffica: ${e.localizedMessage ?: "riprova"}") }
             } finally {
                 files.forEach { runCatching { it.delete() } }
                 if (activeProcessingCount.decrementAndGet() <= 0) {
@@ -1281,29 +1318,80 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteCalendarEvent(event: CalendarEventItem, notifyInChat: Boolean = true) {
+        val lockKey = "delete_event:${event.id}"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
         viewModelScope.launch {
-            calendarRepo.deleteEvent(event)
-            if (lastCreatedEvent?.id == event.id) {
-                lastCreatedEvent = null
-            }
-            refreshAllData()
-            _uiState.update { state ->
-                val cleanedMessages = state.messages.map { msg ->
-                    if (msg.createdEvent?.id == event.id) msg.copy(createdEvent = null) else msg
+            try {
+                calendarRepo.deleteEvent(event)
+                if (lastCreatedEvent?.id == event.id) {
+                    lastCreatedEvent = null
                 }
-                val confirmMsg = if (notifyInChat) {
-                    ChatMessage(
-                        id = UUID.randomUUID().toString(),
-                        isUser = false,
-                        text = "🗑️ **Appuntamento eliminato dall'agenda!**\n• ${event.titolo} (${event.startIso.replace('T', ' ').take(16)})"
+                refreshAllData()
+                _uiState.update { state ->
+                    val cleanedMessages = state.messages.map { msg ->
+                        if (msg.createdEvent?.id == event.id) msg.copy(createdEvent = null) else msg
+                    }
+                    val confirmMsg = if (notifyInChat) {
+                        ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            isUser = false,
+                            text = "🗑️ **Appuntamento eliminato dall'agenda!**\n• ${event.titolo} (${event.startIso.replace('T', ' ').take(16)})"
+                        )
+                    } else null
+                    state.copy(
+                        messages = if (confirmMsg != null) cleanedMessages + confirmMsg else cleanedMessages,
+                        statusBanner = "🗑️ Impegno rimosso: ${event.titolo}",
+                        pendingUndoEvent = event
                     )
-                } else null
-                state.copy(
-                    messages = if (confirmMsg != null) cleanedMessages + confirmMsg else cleanedMessages,
-                    statusBanner = "🗑️ Appuntamento rimosso dall'agenda"
-                )
+                }
+                undoClearJob?.cancel()
+                undoClearJob = viewModelScope.launch {
+                    kotlinx.coroutines.delay(6_000L)
+                    _uiState.update {
+                        if (it.pendingUndoEvent?.id == event.id) it.copy(pendingUndoEvent = null) else it
+                    }
+                }
+            } finally {
+                idempotencyGuard.release(lockKey)
             }
         }
+    }
+
+    fun undoDeleteCalendarEvent() {
+        val event = _uiState.value.pendingUndoEvent ?: return
+        if (!idempotencyGuard.tryAcquire("undo_event:${event.id}")) return
+        undoClearJob?.cancel()
+        viewModelScope.launch {
+            try {
+                val restoredProposal = AppointmentParseResult(
+                    has_appointment = true,
+                    titolo = event.titolo,
+                    categoria = event.categoria,
+                    cliente = event.cliente,
+                    luogo = event.luogo,
+                    data_inizio_iso = event.startIso,
+                    data_fine_iso = event.endIso,
+                    note = event.note,
+                    fascicoloId = event.fascicoloId
+                )
+                // format = null preserves event.titolo verbatim instead of re-applying category formatting
+                val restored = calendarRepo.createEvent(restoredProposal, format = null)
+                lastCreatedEvent = restored
+                _uiState.update { it.copy(pendingUndoEvent = null) }
+                refreshAllData()
+                _uiState.update { it.copy(statusBanner = "↩️ Impegno ripristinato: ${restored.titolo}") }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(statusBanner = "⚠️ Impossibile ripristinare l’impegno") }
+            } finally {
+                idempotencyGuard.release("undo_event:${event.id}")
+            }
+        }
+    }
+
+    fun dismissPendingUndoEvent() {
+        undoClearJob?.cancel()
+        _uiState.update { it.copy(pendingUndoEvent = null) }
     }
 
     /**
@@ -1322,7 +1410,7 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             val computedEndIso = newEndIso ?: run {
-                val s = LocalDateTime.parse(newStartIso.take(19))
+                val s = runCatching { LocalDateTime.parse(newStartIso.take(19)) }.getOrElse { LocalDateTime.now() }
                 s.plusHours(1).format(isoFormatter)
             }
             val updated = calendarRepo.updateEvent(
@@ -2302,22 +2390,28 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
         indirizzo: String = "",
         note: String = ""
     ) {
+        val lockKey = "create_fascicolo:${codice.trim()}:${titolo.trim()}"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
         viewModelScope.launch {
-            val f = fascicoloRepo.createNewFascicolo(codice, titolo, cliente, controparte, indirizzo, note)
-            refreshAllData()
-            _uiState.update { it.copy(selectedFascicoloId = f.id, statusBanner = "📁 Fascicolo creato: ${f.codice}") }
-            appendAssistantMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    isUser = false,
-                    text = "📁 **Nuovo Fascicolo Creato!**\n\n" +
-                        "• **Codice:** `${f.codice}`\n" +
-                        "• **Titolo:** ${f.titolo}\n" +
-                        "• **Cliente:** ${f.cliente}\n" +
-                        (if (f.indirizzo.isNotBlank()) "• **Indirizzo:** ${f.indirizzo}\n" else "") +
-                        "\nPronto a ricevere perizie, foto di sopralluogo e appuntamenti."
+            try {
+                val f = fascicoloRepo.createNewFascicolo(codice, titolo, cliente, controparte, indirizzo, note)
+                refreshAllData()
+                _uiState.update { it.copy(selectedFascicoloId = f.id, statusBanner = "📁 Fascicolo creato: ${f.codice}") }
+                appendAssistantMessage(
+                    ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        isUser = false,
+                        text = "📁 **Nuovo Fascicolo Creato!**\n\n" +
+                            "• **Codice:** `${f.codice}`\n" +
+                            "• **Titolo:** ${f.titolo}\n" +
+                            "• **Cliente:** ${f.cliente}\n" +
+                            (if (f.indirizzo.isNotBlank()) "• **Indirizzo:** ${f.indirizzo}\n" else "") +
+                            "\nPronto a ricevere perizie, foto di sopralluogo e appuntamenti."
+                    )
                 )
-            )
+            } finally {
+                idempotencyGuard.release(lockKey)
+            }
         }
     }
 
@@ -2330,18 +2424,24 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteFascicolo(id: String) {
+        val lockKey = "delete_fascicolo:$id"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
         viewModelScope.launch {
-            fascicoloRepo.deleteFascicolo(id)
-            if (_uiState.value.selectedFascicoloId == id || _uiState.value.activeFascicoloId == id) {
-                _uiState.update { state ->
-                    state.copy(
-                        selectedFascicoloId = if (state.selectedFascicoloId == id) null else state.selectedFascicoloId,
-                        activeFascicoloId = if (state.activeFascicoloId == id) null else state.activeFascicoloId
-                    )
+            try {
+                fascicoloRepo.deleteFascicolo(id)
+                if (_uiState.value.selectedFascicoloId == id || _uiState.value.activeFascicoloId == id) {
+                    _uiState.update { state ->
+                        state.copy(
+                            selectedFascicoloId = if (state.selectedFascicoloId == id) null else state.selectedFascicoloId,
+                            activeFascicoloId = if (state.activeFascicoloId == id) null else state.activeFascicoloId
+                        )
+                    }
                 }
+                refreshAllData()
+                _uiState.update { it.copy(statusBanner = "Fascicolo rimosso con successo") }
+            } finally {
+                idempotencyGuard.release(lockKey)
             }
-            refreshAllData()
-            _uiState.update { it.copy(statusBanner = "Fascicolo rimosso con successo") }
         }
     }
 
@@ -2382,11 +2482,17 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun saveConfig(config: AiEngineConfig) {
-        try {
-            val serialized = json.encodeToString(config)
-            AtomicFileUtils.writeText(configFile, serialized)
-        } catch (e: Throwable) {
-            Log.e("PeritoViewModel", "Errore salvataggio atomico config", e)
+        appScope.launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
+                configWriteMutex.withLock {
+                    try {
+                        val serialized = json.encodeToString(config)
+                        AtomicFileUtils.writeText(configFile, serialized)
+                    } catch (e: Throwable) {
+                        Log.e("PeritoViewModel", "Errore salvataggio atomico config", e)
+                    }
+                }
+            }
         }
     }
 
@@ -2395,23 +2501,32 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissFirstRunModelDialog() {
-        val customPath = _uiState.value.aiConfig.mediaPipeModelPath
-        val reasoningReady = modelDownloadManager.isPrimaryReasoningDownloaded(customPath)
-        val isDl = _uiState.value.downloadProgress.isDownloading
         val updatedConfig = _uiState.value.aiConfig.copy(hasSeenModelSetupPrompt = true)
         saveConfig(updatedConfig)
-        _uiState.update {
-            it.copy(
-                showFirstRunModelDialog = false,
-                aiConfig = updatedConfig,
-                isReasoningReady = reasoningReady,
-                areAllModelsReady = modelDownloadManager.areAllModelsDownloaded(customPath),
-                statusBanner = when {
-                    isDl -> "⬇️ Download attivo in background (controlla la notifica di sistema)"
-                    reasoningReady -> "✅ Modello Reasoning Qwen 3.5 attivo"
-                    else -> "Pronto all'uso (puoi gestire i modelli da Impostazioni IA)"
-                }
-            )
+        val isDl = _uiState.value.downloadProgress.isDownloading
+        viewModelScope.launch {
+            val (reasoningReady, allReady, missingModels) = withContext(Dispatchers.IO) {
+                val customPath = updatedConfig.mediaPipeModelPath
+                Triple(
+                    modelDownloadManager.isPrimaryReasoningDownloaded(customPath),
+                    modelDownloadManager.areAllModelsDownloaded(customPath),
+                    getMissingModelsForActiveConfig(updatedConfig)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    showFirstRunModelDialog = false,
+                    aiConfig = updatedConfig,
+                    isReasoningReady = reasoningReady,
+                    areAllModelsReady = allReady,
+                    missingModelsForActiveConfig = missingModels,
+                    statusBanner = when {
+                        isDl -> "⬇️ Download attivo in background (controlla la notifica di sistema)"
+                        reasoningReady -> "✅ Modello Reasoning Qwen 3.5 attivo"
+                        else -> "Pronto all'uso (puoi gestire i modelli da Impostazioni IA)"
+                    }
+                )
+            }
         }
     }
 
@@ -2424,9 +2539,13 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun getMissingModelsForActiveConfig(): List<DownloadableAiModel> {
+        return getMissingModelsForActiveConfig(_uiState.value.aiConfig)
+    }
+
+    private fun getMissingModelsForActiveConfig(config: AiEngineConfig): List<DownloadableAiModel> {
         return modelDownloadManager.getMissingModels(
-            _uiState.value.aiConfig.reasoningModelId,
-            _uiState.value.aiConfig.mediaPipeModelPath
+            config.reasoningModelId,
+            config.mediaPipeModelPath
         )
     }
 
@@ -2446,24 +2565,33 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
             ollamaModel = suggestedOllama
         )
         saveConfig(updatedConfig)
-        val resolution = aiEngine.resolveReasoningModel(updatedConfig)
-        val isReady = resolution.resolvedFile != null
-        _uiState.update {
-            it.copy(
-                aiConfig = updatedConfig,
-                isReasoningReady = isReady,
-                isReasoningFallback = resolution.isFallback,
-                effectiveReasoningModelLabel = resolution.effectiveLabel,
-                areAllModelsReady = modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath),
-                statusBanner = if (resolution.isFallback) {
-                    "⚠️ ${targetModel.title} non ancora scaricato: in uso fallback (${resolution.effectiveLabel})"
-                } else {
-                    "⭐ Modello attivo impostato su: ${targetModel.title}"
-                }
-            )
-        }
-        viewModelScope.launch(Dispatchers.Default) {
-            aiEngine.ensureGgufLoaded(updatedConfig)
+        viewModelScope.launch {
+            val (resolution, allReady, missingModels) = withContext(Dispatchers.IO) {
+                Triple(
+                    aiEngine.resolveReasoningModel(updatedConfig),
+                    modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath),
+                    getMissingModelsForActiveConfig(updatedConfig)
+                )
+            }
+            val isReady = resolution.resolvedFile != null
+            _uiState.update {
+                it.copy(
+                    aiConfig = updatedConfig,
+                    isReasoningReady = isReady,
+                    isReasoningFallback = resolution.isFallback,
+                    effectiveReasoningModelLabel = resolution.effectiveLabel,
+                    areAllModelsReady = allReady,
+                    missingModelsForActiveConfig = missingModels,
+                    statusBanner = if (resolution.isFallback) {
+                        "⚠️ ${targetModel.title} non ancora scaricato: in uso fallback (${resolution.effectiveLabel})"
+                    } else {
+                        "⭐ Modello attivo impostato su: ${targetModel.title}"
+                    }
+                )
+            }
+            withContext(Dispatchers.Default) {
+                aiEngine.ensureGgufLoaded(updatedConfig)
+            }
         }
     }
 
@@ -2579,12 +2707,16 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                             it.copy(
                                 aiConfig = updatedConfig,
                                 downloadedModelIds = computeDownloadedModelIds(),
-                                isReasoningReady = true
+                                isReasoningReady = true,
+                                missingModelsForActiveConfig = getMissingModelsForActiveConfig(updatedConfig)
                             )
                         }
                     } else {
                         _uiState.update {
-                            it.copy(downloadedModelIds = computeDownloadedModelIds())
+                            it.copy(
+                                downloadedModelIds = computeDownloadedModelIds(),
+                                missingModelsForActiveConfig = getMissingModelsForActiveConfig(it.aiConfig)
+                            )
                         }
                     }
                 }
@@ -2603,6 +2735,7 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                         downloadProgress = ModelDownloadProgress(isDownloading = false),
                         isReasoningReady = reasoningReady,
                         areAllModelsReady = allReady,
+                        missingModelsForActiveConfig = getMissingModelsForActiveConfig(it.aiConfig),
                         showFirstRunModelDialog = false,
                         statusBanner = "✅ Suite Modelli IA scaricata e attiva on-device!"
                     )
@@ -2729,6 +2862,7 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
                         downloadProgress = ModelDownloadProgress(isDownloading = false),
                         isReasoningReady = reasoningReady,
                         areAllModelsReady = allReady,
+                        missingModelsForActiveConfig = getMissingModelsForActiveConfig(updatedConfig),
                         showFirstRunModelDialog = if (model.isPrimaryReasoning && allReady) false else it.showFirstRunModelDialog,
                         statusBanner = "✅ ${model.title} scaricato nella memoria interna dell'app!"
                     )
@@ -2785,54 +2919,87 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun activateDownloadedModel(model: DownloadableAiModel) {
-        val file = modelDownloadManager.getDownloadedModelFile(model)
-        if (!file.exists()) return
-        val updatedConfig = if (model.isPrimaryReasoning) {
-            _uiState.value.aiConfig.copy(
-                useMediaPipeOnDevice = true,
-                mediaPipeModelPath = file.absolutePath,
-                hasSeenModelSetupPrompt = true
-            ).also { saveConfig(it) }
-        } else {
-            _uiState.value.aiConfig
-        }
-        val reasoningReady = modelDownloadManager.isPrimaryReasoningDownloaded(updatedConfig.mediaPipeModelPath)
-        val allReady = modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath)
-        _uiState.update {
-            it.copy(
-                aiConfig = updatedConfig,
-                isReasoningReady = reasoningReady,
-                areAllModelsReady = allReady,
-                statusBanner = "✅ ${model.title} attivo on-device"
-            )
+        viewModelScope.launch {
+            val file = modelDownloadManager.getDownloadedModelFile(model)
+            val exists = withContext(Dispatchers.IO) { file.exists() }
+            if (!exists) return@launch
+            val updatedConfig = if (model.isPrimaryReasoning) {
+                _uiState.value.aiConfig.copy(
+                    useMediaPipeOnDevice = true,
+                    mediaPipeModelPath = file.absolutePath,
+                    hasSeenModelSetupPrompt = true
+                ).also { saveConfig(it) }
+            } else {
+                _uiState.value.aiConfig
+            }
+            val (reasoningReady, allReady, missingModels) = withContext(Dispatchers.IO) {
+                Triple(
+                    modelDownloadManager.isPrimaryReasoningDownloaded(updatedConfig.mediaPipeModelPath),
+                    modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath),
+                    getMissingModelsForActiveConfig(updatedConfig)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    aiConfig = updatedConfig,
+                    isReasoningReady = reasoningReady,
+                    areAllModelsReady = allReady,
+                    missingModelsForActiveConfig = missingModels,
+                    statusBanner = "✅ ${model.title} attivo on-device"
+                )
+            }
         }
     }
 
     fun deleteDownloadedModel(model: DownloadableAiModel) {
-        val file = modelDownloadManager.getDownloadedModelFile(model)
-        modelDownloadManager.deleteModelFile(file)
-        val currentPath = _uiState.value.aiConfig.mediaPipeModelPath
-        val updatedConfig = if (currentPath == file.absolutePath) {
-            _uiState.value.aiConfig.copy(mediaPipeModelPath = "")
-        } else {
-            _uiState.value.aiConfig
-        }
-        saveConfig(updatedConfig)
-        val reasoningReady = modelDownloadManager.isPrimaryReasoningDownloaded(updatedConfig.mediaPipeModelPath)
-        val allReady = modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath)
-        _uiState.update {
-            it.copy(
-                aiConfig = updatedConfig,
-                downloadedModelIds = computeDownloadedModelIds(),
-                isReasoningReady = reasoningReady,
-                areAllModelsReady = allReady,
-                showFirstRunModelDialog = !reasoningReady,
-                statusBanner = if (!reasoningReady) {
-                    "⛔ Modello di Reasoning rimosso: scaricalo nuovamente per usare l'app"
-                } else {
-                    "🗑️ Modello eliminato dalla memoria interna dell'app"
+        val lockKey = "delete_model:${model.id}"
+        if (!idempotencyGuard.tryAcquire(lockKey)) return
+        viewModelScope.launch {
+            try {
+                val file = modelDownloadManager.getDownloadedModelFile(model)
+                withContext(Dispatchers.IO) {
+                    modelDownloadManager.deleteModelFile(file)
                 }
-            )
+                val currentPath = _uiState.value.aiConfig.mediaPipeModelPath
+                val updatedConfig = if (currentPath == file.absolutePath) {
+                    _uiState.value.aiConfig.copy(mediaPipeModelPath = "")
+                } else {
+                    _uiState.value.aiConfig
+                }
+                saveConfig(updatedConfig)
+                val (reasoningReady, allReady, downloadedIds, missingModels) = withContext(Dispatchers.IO) {
+                    val ready = modelDownloadManager.isPrimaryReasoningDownloaded(updatedConfig.mediaPipeModelPath)
+                    val all = modelDownloadManager.areAllModelsDownloaded(updatedConfig.mediaPipeModelPath)
+                    val ids = computeDownloadedModelIds()
+                    val missing = getMissingModelsForActiveConfig(updatedConfig)
+                    listOf(ready, all, ids, missing)
+                }
+                @Suppress("UNCHECKED_CAST")
+                val isReady = reasoningReady as Boolean
+                @Suppress("UNCHECKED_CAST")
+                val isAll = allReady as Boolean
+                @Suppress("UNCHECKED_CAST")
+                val dlIds = downloadedIds as Set<String>
+                @Suppress("UNCHECKED_CAST")
+                val missingList = missingModels as List<DownloadableAiModel>
+                _uiState.update {
+                    it.copy(
+                        aiConfig = updatedConfig,
+                        downloadedModelIds = dlIds,
+                        isReasoningReady = isReady,
+                        areAllModelsReady = isAll,
+                        missingModelsForActiveConfig = missingList,
+                        showFirstRunModelDialog = !isReady,
+                        statusBanner = if (!isReady) {
+                            "⛔ Modello di Reasoning rimosso: scaricalo nuovamente per usare l'app"
+                        } else {
+                            "🗑️ Modello eliminato dalla memoria interna dell'app"
+                        }
+                    )
+                }
+            } finally {
+                idempotencyGuard.release(lockKey)
+            }
         }
     }
 
@@ -2885,90 +3052,95 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
     // ==========================================
 
     fun checkForUpdates(silent: Boolean = false, force: Boolean = true) {
+        if (!idempotencyGuard.tryAcquire("ota_check")) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingUpdate = true, updateStatusMessage = "Verifica aggiornamenti in corso...") }
-            val rawUrl = _uiState.value.aiConfig.otaManifestUrl
-            val url = if (rawUrl.contains("githubusercontent.com/manue/")) {
-                OtaUpdateManager.DEFAULT_MANIFEST_URL
-            } else {
-                rawUrl.ifBlank { OtaUpdateManager.DEFAULT_MANIFEST_URL }
-            }
-            val result = otaUpdateManager.checkForUpdate(manifestUrl = url, alwaysAvailable = force)
-            val manifest = result.manifest
-            val currentCode = result.currentVersionCode
-            val isNewer = manifest != null && manifest.latestVersionCode > currentCode
+            try {
+                _uiState.update { it.copy(isCheckingUpdate = true, updateStatusMessage = "Verifica aggiornamenti in corso...") }
+                val rawUrl = _uiState.value.aiConfig.otaManifestUrl
+                val url = if (rawUrl.contains("githubusercontent.com/manue/")) {
+                    OtaUpdateManager.DEFAULT_MANIFEST_URL
+                } else {
+                    rawUrl.ifBlank { OtaUpdateManager.DEFAULT_MANIFEST_URL }
+                }
+                val result = otaUpdateManager.checkForUpdate(manifestUrl = url, alwaysAvailable = force)
+                val manifest = result.manifest
+                val currentCode = result.currentVersionCode
+                val isNewer = manifest != null && manifest.latestVersionCode > currentCode
 
-            when (result.status) {
-                UpdateCheckStatus.UPDATE_AVAILABLE -> {
-                    val statusMsg = if (isNewer) {
-                        "Nuova versione v${manifest.latestVersionName} disponibile!"
-                    } else {
-                        "Versione v${manifest?.latestVersionName} pronta (Reinstallazione/Aggiornamento)"
-                    }
-                    _uiState.update {
-                        it.copy(
-                            availableUpdate = manifest,
-                            showUpdateDialog = if (silent) isNewer else true,
-                            isCheckingUpdate = false,
-                            updateStatusMessage = statusMsg
-                        )
-                    }
-                    if (!silent) {
-                        val header = if (isNewer) "🚀 **Nuova Versione Disponibile!**" else "📦 **Aggiornamento / Reinstallazione Disponibile**"
-                        val actionDesc = if (isNewer) {
-                            "Puoi scaricarla subito dalla finestra di aggiornamento o dalle impostazioni (⚙️)."
+                when (result.status) {
+                    UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                        val statusMsg = if (isNewer) {
+                            "Nuova versione v${manifest.latestVersionName} disponibile!"
                         } else {
-                            "Stai usando la build $currentCode. Puoi reinstallare o aggiornare il pacchetto APK ufficiale dalla finestra o dalle impostazioni (⚙️)."
+                            "Versione v${manifest?.latestVersionName} pronta (Reinstallazione/Aggiornamento)"
                         }
-                        appendAssistantMessage(
-                            ChatMessage(
-                                id = UUID.randomUUID().toString(),
-                                isUser = false,
-                                text = "$header\n\n" +
-                                    "• Versione: **v${manifest?.latestVersionName}** (Build ${manifest?.latestVersionCode})\n" +
-                                    "• Note di rilascio:\n${manifest?.releaseNotes ?: "Miglioramenti delle prestazioni e stabilità"}\n\n" +
-                                    actionDesc
+                        _uiState.update {
+                            it.copy(
+                                availableUpdate = manifest,
+                                showUpdateDialog = if (silent) isNewer else true,
+                                isCheckingUpdate = false,
+                                updateStatusMessage = statusMsg
                             )
-                        )
+                        }
+                        if (!silent) {
+                            val header = if (isNewer) "🚀 **Nuova Versione Disponibile!**" else "📦 **Aggiornamento / Reinstallazione Disponibile**"
+                            val actionDesc = if (isNewer) {
+                                "Puoi scaricarla subito dalla finestra di aggiornamento o dalle impostazioni (⚙️)."
+                            } else {
+                                "Stai usando la build $currentCode. Puoi reinstallare o aggiornare il pacchetto APK ufficiale dalla finestra o dalle impostazioni (⚙️)."
+                            }
+                            appendAssistantMessage(
+                                ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    isUser = false,
+                                    text = "$header\n\n" +
+                                        "• Versione: **v${manifest?.latestVersionName}** (Build ${manifest?.latestVersionCode})\n" +
+                                        "• Note di rilascio:\n${manifest?.releaseNotes ?: "Miglioramenti delle prestazioni e stabilità"}\n\n" +
+                                        actionDesc
+                                )
+                            )
+                        }
+                    }
+                    UpdateCheckStatus.UP_TO_DATE -> {
+                        _uiState.update {
+                            it.copy(
+                                availableUpdate = manifest,
+                                showUpdateDialog = !silent,
+                                isCheckingUpdate = false,
+                                updateStatusMessage = "Versione corrente: v${result.currentVersionName} (Build ${result.currentVersionCode})"
+                            )
+                        }
+                        if (!silent) {
+                            appendAssistantMessage(
+                                ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    isUser = false,
+                                    text = "✅ **L'app è aggiornata (v${result.currentVersionName}, Build ${result.currentVersionCode})**\n\n" +
+                                        "Il pacchetto APK è sempre disponibile per il download o la reinstallazione dalla finestra di aggiornamento o dalle impostazioni (⚙️)."
+                                )
+                            )
+                        }
+                    }
+                    UpdateCheckStatus.CHECK_FAILED -> {
+                        _uiState.update {
+                            it.copy(
+                                isCheckingUpdate = false,
+                                updateStatusMessage = "Controllo non riuscito: ${result.errorMessage}"
+                            )
+                        }
+                        if (!silent) {
+                            appendAssistantMessage(
+                                ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    isUser = false,
+                                    text = "⚠️ **Verifica aggiornamenti fallita**\n\nNon è stato possibile contattare il server:\n_${result.errorMessage}_"
+                                )
+                            )
+                        }
                     }
                 }
-                UpdateCheckStatus.UP_TO_DATE -> {
-                    _uiState.update {
-                        it.copy(
-                            availableUpdate = manifest,
-                            showUpdateDialog = !silent,
-                            isCheckingUpdate = false,
-                            updateStatusMessage = "Versione corrente: v${result.currentVersionName} (Build ${result.currentVersionCode})"
-                        )
-                    }
-                    if (!silent) {
-                        appendAssistantMessage(
-                            ChatMessage(
-                                id = UUID.randomUUID().toString(),
-                                isUser = false,
-                                text = "✅ **L'app è aggiornata (v${result.currentVersionName}, Build ${result.currentVersionCode})**\n\n" +
-                                    "Il pacchetto APK è sempre disponibile per il download o la reinstallazione dalla finestra di aggiornamento o dalle impostazioni (⚙️)."
-                            )
-                        )
-                    }
-                }
-                UpdateCheckStatus.CHECK_FAILED -> {
-                    _uiState.update {
-                        it.copy(
-                            isCheckingUpdate = false,
-                            updateStatusMessage = "Controllo non riuscito: ${result.errorMessage}"
-                        )
-                    }
-                    if (!silent) {
-                        appendAssistantMessage(
-                            ChatMessage(
-                                id = UUID.randomUUID().toString(),
-                                isUser = false,
-                                text = "⚠️ **Verifica aggiornamenti fallita**\n\nNon è stato possibile contattare il server:\n_${result.errorMessage}_"
-                            )
-                        )
-                    }
-                }
+            } finally {
+                idempotencyGuard.release("ota_check")
             }
         }
     }
@@ -2979,67 +3151,85 @@ class PeritoViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startUpdateDownloadAndInstall(context: Context? = null) {
         val manifest = _uiState.value.availableUpdate ?: return
+        if (!idempotencyGuard.tryAcquire("ota_download")) return
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    updateDownloadProgress = 0f,
-                    updateStatusMessage = "Inizio download v${manifest.latestVersionName}..."
-                )
-            }
-
-            val targetCtx = context ?: appContext
-            val result = otaUpdateManager.downloadApk(
-                downloadUrl = manifest.downloadUrl,
-                targetVersionCode = manifest.latestVersionCode,
-                expectedSha256 = manifest.sha256
-            ) { progress, _, _ ->
+            try {
                 _uiState.update {
                     it.copy(
-                        updateDownloadProgress = progress,
-                        updateStatusMessage = "Download v${manifest.latestVersionName}: ${(progress * 100).toInt()}%"
+                        updateDownloadProgress = 0f,
+                        updateStatusMessage = "Inizio download v${manifest.latestVersionName}..."
                     )
                 }
-            }
 
-            result.fold(
-                onSuccess = { apkFile ->
+                val targetCtx = context ?: appContext
+                val result = otaUpdateManager.downloadApk(
+                    downloadUrl = manifest.downloadUrl,
+                    targetVersionCode = manifest.latestVersionCode,
+                    expectedSha256 = manifest.sha256
+                ) { progress, _, _ ->
                     _uiState.update {
                         it.copy(
-                            updateDownloadProgress = 1f,
-                            updateStatusMessage = "Download completato! Avvio installazione..."
-                        )
-                    }
-
-                    if (otaUpdateManager.canRequestPackageInstalls()) {
-                        val installIntent = otaUpdateManager.createInstallIntent(apkFile)
-                        targetCtx.startActivity(installIntent)
-                        _uiState.update { it.copy(showUpdateDialog = false) }
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                updateStatusMessage = "Autorizza l'installazione di app sconosciute nelle impostazioni di sistema, quindi riprova."
-                            )
-                        }
-                        val manageIntent = otaUpdateManager.createManageUnknownAppSourcesIntent()
-                        targetCtx.startActivity(manageIntent)
-                    }
-                },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(
-                            updateDownloadProgress = null,
-                            updateStatusMessage = "Errore download APK: ${error.localizedMessage ?: "Errore sconosciuto"}"
+                            updateDownloadProgress = progress,
+                            updateStatusMessage = "Download v${manifest.latestVersionName}: ${(progress * 100).toInt()}%"
                         )
                     }
                 }
-            )
+
+                result.fold(
+                    onSuccess = { apkFile ->
+                        if (otaUpdateManager.canRequestPackageInstalls()) {
+                            val installIntent = otaUpdateManager.createInstallIntent(apkFile)
+                            val launched = runCatching { targetCtx.startActivity(installIntent) }
+                            _uiState.update {
+                                it.copy(
+                                    updateDownloadProgress = null,
+                                    showUpdateDialog = if (launched.isSuccess) false else it.showUpdateDialog,
+                                    updateStatusMessage = if (launched.isSuccess) {
+                                        "Installer avviato per v${manifest.latestVersionName}"
+                                    } else {
+                                        "⚠️ Impossibile avviare l’installer di sistema"
+                                    }
+                                )
+                            }
+                        } else {
+                            val manageIntent = otaUpdateManager.createManageUnknownAppSourcesIntent()
+                            val launched = runCatching { targetCtx.startActivity(manageIntent) }
+                            _uiState.update {
+                                it.copy(
+                                    updateDownloadProgress = null,
+                                    updateStatusMessage = if (launched.isSuccess) {
+                                        "Autorizza l’installazione di app sconosciute nelle impostazioni di sistema, quindi riprova."
+                                    } else {
+                                        "⚠️ Apri manualmente Impostazioni > App sconosciute e riprova."
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                updateDownloadProgress = null,
+                                updateStatusMessage = "Errore download APK: ${error.localizedMessage ?: "Errore sconosciuto"}"
+                            )
+                        }
+                    }
+                )
+            } finally {
+                idempotencyGuard.release("ota_download")
+            }
         }
     }
 
     fun updateOtaManifestUrl(newUrl: String) {
+        val validationError = UiFormValidators.validateOtaManifestUrl(newUrl)
+        if (validationError != null) {
+            _uiState.update { it.copy(statusBanner = "⚠️ $validationError") }
+            return
+        }
         val updatedConfig = _uiState.value.aiConfig.copy(otaManifestUrl = newUrl.trim())
         saveConfig(updatedConfig)
-        _uiState.update { it.copy(aiConfig = updatedConfig) }
+        _uiState.update { it.copy(aiConfig = updatedConfig, statusBanner = "✅ URL manifest OTA salvato") }
     }
 
     fun toggleAutoCheckUpdates(enabled: Boolean) {

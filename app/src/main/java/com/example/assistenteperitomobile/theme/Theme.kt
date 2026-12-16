@@ -9,39 +9,67 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+object AppSpacing {
+    val Micro = 4.dp
+    val Tight = 8.dp
+    val Default = 16.dp
+    val Medium = 24.dp
+    val Section = 32.dp
+    val Macro = 48.dp
+}
 
 @Immutable
 data class PeritoSemanticColors(
     val success: Color,
     val successSoft: Color,
+    val onSuccessSoft: Color,
     val warning: Color,
     val warningSoft: Color,
+    val onWarningSoft: Color,
     val groupedBg: Color,
     val secondaryGroupedBg: Color,
     val labelTertiary: Color,
-    val brandSoft: Color
+    val brandSoft: Color,
+    val scannerSurface: Color,
+    val scannerControl: Color,
+    val scannerAccentGold: Color,
+    val scannerSuccess: Color
 )
 
 private val LightPeritoSemanticColors = PeritoSemanticColors(
     success = AppleGreen,
     successSoft = AppleGreenSoft,
+    onSuccessSoft = AppleGreenOnSoft,
     warning = AppleOrange,
     warningSoft = AppleOrangeSoft,
+    onWarningSoft = AppleOrangeOnSoft,
     groupedBg = AppleGroupedBg,
     secondaryGroupedBg = AppleSecondaryGroupedBg,
     labelTertiary = AppleLabelTertiary,
-    brandSoft = AppleBlueSoft
+    brandSoft = AppleBlueSoft,
+    scannerSurface = Color(0xFF12100F),
+    scannerControl = Color(0xFF2A2524),
+    scannerAccentGold = Color(0xFFF5D0A9),
+    scannerSuccess = Color(0xFF4ADE80)
 )
 
 private val DarkPeritoSemanticColors = PeritoSemanticColors(
     success = Color(0xFF4ADE80),
     successSoft = Color(0xFF1B4D2E),
+    onSuccessSoft = Color(0xFFB4F1C5),
     warning = Color(0xFFFBBF24),
     warningSoft = Color(0xFF422A08),
-    groupedBg = Color(0xFF221F1E),
-    secondaryGroupedBg = Color(0xFF383331),
-    labelTertiary = Color(0xFF9C908C),
-    brandSoft = Color(0xFF5C1523)
+    onWarningSoft = Color(0xFFFDE68A),
+    groupedBg = Color(0xFF262220),
+    secondaryGroupedBg = Color(0xFF3A3431),
+    labelTertiary = Color(0xFFA89C97),
+    brandSoft = Color(0xFF5C1523),
+    scannerSurface = Color(0xFF12100F),
+    scannerControl = Color(0xFF2A2524),
+    scannerAccentGold = Color(0xFFF5D0A9),
+    scannerSuccess = Color(0xFF4ADE80)
 )
 
 val LocalPeritoSemanticColors = staticCompositionLocalOf { LightPeritoSemanticColors }
@@ -62,7 +90,7 @@ private val DavezAppleLightColorScheme = lightColorScheme(
     error = AppleRed,
     onError = AppleWhite,
     errorContainer = AppleRedSoft,
-    onErrorContainer = AppleRed,
+    onErrorContainer = AppleRedOnSoft,
     background = DavezAlabaster,
     onBackground = AppleLabelPrimary,
     surface = AppleWhite,
@@ -95,19 +123,19 @@ private val DavezAppleDarkColorScheme = darkColorScheme(
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF141211),
+    background = Color(0xFF12100F),
     onBackground = Color(0xFFEDE0DC),
-    surface = Color(0xFF1E1B1A),
+    surface = Color(0xFF201C1B),
     onSurface = Color(0xFFEDE0DC),
-    surfaceVariant = Color(0xFF2D2826),
-    onSurfaceVariant = Color(0xFFD0C3BE),
-    surfaceContainerLowest = Color(0xFF0F0D0C),
+    surfaceVariant = Color(0xFF2B2624),
+    onSurfaceVariant = Color(0xFFD5C8C3),
+    surfaceContainerLowest = Color(0xFF0E0C0B),
     surfaceContainerLow = Color(0xFF1A1716),
-    surfaceContainer = Color(0xFF221F1E),
-    surfaceContainerHigh = Color(0xFF2C2827),
-    surfaceContainerHighest = Color(0xFF383331),
-    outline = Color(0xFF554D4A),
-    outlineVariant = Color(0xFF3E3836)
+    surfaceContainer = Color(0xFF262220),
+    surfaceContainerHigh = Color(0xFF2F2A28),
+    surfaceContainerHighest = Color(0xFF3A3431),
+    outline = Color(0xFF5A514E),
+    outlineVariant = Color(0xFF423B38)
 )
 
 @Composable

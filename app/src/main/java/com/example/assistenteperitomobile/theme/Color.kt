@@ -30,12 +30,15 @@ val AppleBlueDark = Color(0xFF4F0B18)           // --brand-color Deep Bordeaux
 
 val AppleGreen = Color(0xFF2B7A4B)              // Architectural Emerald/Sage (Online dot, Verified, Active GPU)
 val AppleGreenSoft = Color(0xFFEAF5EE)
+val AppleGreenOnSoft = Color(0xFF1B5232)        // >= 8:1 WCAG AA contrast on AppleGreenSoft
 
-val AppleOrange = Color(0xFFD97706)             // Warm Ochre/Amber (Conflict Warning)
+val AppleOrange = Color(0xFFB45309)             // Deep Warm Ochre (WCAG AA compliant)
 val AppleOrangeSoft = Color(0xFFFEF3E2)
+val AppleOrangeOnSoft = Color(0xFF78350F)       // >= 7.5:1 WCAG AA contrast on AppleOrangeSoft
 
 val AppleRed = Color(0xFFDC2626)                // Destructive / Live Recording Pulse
 val AppleRedSoft = Color(0xFFFEECEC)
+val AppleRedOnSoft = Color(0xFF8C1616)          // >= 6.9:1 WCAG AA contrast on AppleRedSoft
 
 val AppleLabelPrimary = Color(0xFF191716)       // --text-color-dark (Deep Espresso, >15:1 contrast)
 val AppleLabelSecondary = Color(0xFF433D3B)     // --text-color-medium (Warm Graphite)

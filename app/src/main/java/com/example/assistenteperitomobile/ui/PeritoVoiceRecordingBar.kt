@@ -11,14 +11,23 @@ import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -28,10 +37,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -68,12 +79,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.assistenteperitomobile.theme.AppSpacing
 import com.example.assistenteperitomobile.theme.LocalPeritoSemanticColors
+import com.example.assistenteperitomobile.theme.opticalTrim
+import com.example.assistenteperitomobile.theme.tabular
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -82,6 +99,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -159,7 +177,8 @@ fun InAppVoiceRecordingBar(
         )
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(hasAudioPerm) {
+        if (!hasAudioPerm) return@LaunchedEffect
         while (true) {
             delay(1000L)
             elapsedSeconds += 1
@@ -185,15 +204,15 @@ fun InAppVoiceRecordingBar(
         var isDisposed = false
         var isRecordingAudio = true
         var usePipeAudioSource = android.os.Build.VERSION.SDK_INT >= 33
-        var currentPipeSink: ParcelFileDescriptor.AutoCloseOutputStream? = null
+        val maxPcmBufferBytes = 16 * 1024 * 1024
+        val currentPipeSink = AtomicReference<ParcelFileDescriptor.AutoCloseOutputStream?>(null)
         var currentPipeReadFd: ParcelFileDescriptor? = null
         var audioRecord: AudioRecord? = null
         var recordThread: Thread? = null
 
         fun closeCurrentPipe() {
-            try { currentPipeSink?.close() } catch (_: Throwable) {}
-            try { currentPipeReadFd?.close() } catch (_: Throwable) {}
-            currentPipeSink = null
+            runCatching { currentPipeSink.getAndSet(null)?.close() }
+            runCatching { currentPipeReadFd?.close() }
             currentPipeReadFd = null
         }
 
@@ -229,14 +248,19 @@ fun InAppVoiceRecordingBar(
                             }
                             if (readBytes > 0) {
                                 synchronized(pcmBuffer) {
-                                    pcmBuffer.write(readBuf, 0, readBytes)
+                                    if (pcmBuffer.size() + readBytes <= maxPcmBufferBytes) {
+                                        pcmBuffer.write(readBuf, 0, readBytes)
+                                    }
                                 }
-                                val sink = currentPipeSink
+                                val sink = currentPipeSink.get()
                                 if (sink != null) {
                                     try {
                                         sink.write(readBuf, 0, readBytes)
                                         sink.flush()
-                                    } catch (_: Throwable) {}
+                                    } catch (_: Throwable) {
+                                        runCatching { sink.close() }
+                                        currentPipeSink.compareAndSet(sink, null)
+                                    }
                                 }
                                 var sumSq = 0.0
                                 val samples = readBytes / 2
@@ -305,7 +329,7 @@ fun InAppVoiceRecordingBar(
                     try {
                         val pipe = ParcelFileDescriptor.createPipe()
                         currentPipeReadFd = pipe[0]
-                        currentPipeSink = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+                        currentPipeSink.set(ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]))
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -463,11 +487,9 @@ fun InAppVoiceRecordingBar(
             try { audioRecord?.release() } catch (_: Throwable) {}
             audioRecord = null
             recordThread = null
-            try {
-                recognizer?.stopListening()
-                recognizer?.cancel()
-                recognizer?.destroy()
-            } catch (_: Throwable) {}
+            runCatching { recognizer?.stopListening() }
+            runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }
         }
     }
 
@@ -479,25 +501,45 @@ fun InAppVoiceRecordingBar(
         }.trim()
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_wave_transition")
-    val wavePhase = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "voice_wave_phase"
-    )
-    val redDotAlpha = infiniteTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 550),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "red_dot_pulse"
-    )
+    val wavePhase: Float
+    val redDotAlpha: Float
+    if (animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "voice_wave_transition")
+        val animatedWavePhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "voice_wave_phase"
+        )
+        val animatedRedDotAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "red_dot_pulse"
+        )
+        wavePhase = animatedWavePhase
+        redDotAlpha = animatedRedDotAlpha
+    } else {
+        wavePhase = 0f
+        redDotAlpha = 1f
+    }
+
+    PredictiveBackHandler(enabled = true) { progress: Flow<BackEventCompat> ->
+        try {
+            progress.collect { }
+            stopAudioRecordFn?.invoke()
+            try { recognizerInstance?.stopListening() } catch (_: Throwable) {}
+            onCancel()
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -506,15 +548,15 @@ fun InAppVoiceRecordingBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Tight)
             .semantics { testTag = "in_app_voice_recording_bar" },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -523,38 +565,64 @@ fun InAppVoiceRecordingBar(
             ) {
                 Text(
                     text = "🎙️ Registrazione Vocale • Trascrizione in Diretta",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall.opticalTrim(),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
                 )
             }
-            if (combinedTranscript.isNotBlank()) {
+            AnimatedVisibility(
+                visible = combinedTranscript.isNotBlank(),
+                enter = if (animationsEnabled) {
+                    fadeIn(PeritoMotionTokens.gentleFade) +
+                        scaleIn(initialScale = 0.92f, animationSpec = PeritoMotionTokens.snappySpring)
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) {
+                    fadeOut(PeritoMotionTokens.gentleFade) +
+                        scaleOut(targetScale = 0.92f, animationSpec = PeritoMotionTokens.snappySpring)
+                } else {
+                    ExitTransition.None
+                }
+            ) {
+                val clearInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                         liveTranscript = ""
                         partialSegment = ""
+                        synchronized(pcmBuffer) {
+                            pcmBuffer.reset()
+                        }
                     },
+                    interactionSource = clearInteraction,
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .emilPressScale(clearInteraction)
                 ) {
-                    Text(
-                        text = "↺ Pulisci testo",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "↺ Pulisci testo",
+                            style = MaterialTheme.typography.labelSmall.opticalTrim(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
+                        )
+                    }
                 }
             }
         }
 
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+            shape = RoundedCornerShape(AppSpacing.Default),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
@@ -564,7 +632,7 @@ fun InAppVoiceRecordingBar(
                     hasAudioPerm -> "🎙️ Parla ora... registriamo la tua voce reale e trascriviamo in diretta"
                     else -> "🎙️ Consenti il permesso microfono per registrare e trascrivere in-app"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Paragraph),
                 color = when {
                     combinedTranscript.isNotBlank() -> MaterialTheme.colorScheme.onSurface
                     statusHint != null -> MaterialTheme.colorScheme.error
@@ -573,14 +641,14 @@ fun InAppVoiceRecordingBar(
                 fontWeight = if (combinedTranscript.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)
             )
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             val cancelInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -593,7 +661,7 @@ fun InAppVoiceRecordingBar(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .emilPressScale(cancelInteraction)
                     .semantics {
                         contentDescription = "Annulla registrazione vocale"
@@ -603,56 +671,55 @@ fun InAppVoiceRecordingBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Annulla",
-                        tint = MaterialTheme.colorScheme.error,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(AppSpacing.Medium),
                 color = semanticColors.brandSoft,
                 border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.25f)),
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
                 ) {
-                    val dotAlpha = if (animationsEnabled) redDotAlpha.value else 1f
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(AppSpacing.Tight)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.error.copy(alpha = dotAlpha))
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = redDotAlpha))
                     )
                     val mins = elapsedSeconds / 60
                     val secs = elapsedSeconds % 60
                     Text(
                         text = String.format(Locale.ITALIAN, "%d:%02d", mins, secs),
-                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace).tabular(),
                         color = primaryColor,
                         fontWeight = FontWeight.Bold
                     )
                     Canvas(
                         modifier = Modifier
                             .weight(1f)
-                            .height(26.dp)
+                            .height(AppSpacing.Medium)
                     ) {
                         val barCount = 24
                         val spacing = size.width / barCount
                         val barWidth = (spacing * 0.56f).coerceAtLeast(3f)
-                        val phase = if (animationsEnabled) wavePhase.value else 0f
                         for (i in 0 until barCount) {
-                            val norm = sin(phase + i * 0.45f) * 0.5f + 0.5f
+                            val norm = sin(wavePhase + i * 0.45f) * 0.5f + 0.5f
                             val boost = (rmsDb / 8f).coerceIn(0.4f, 1.3f)
-                            val barH = (size.height * (0.22f + 0.72f * norm * boost)).coerceIn(4.dp.toPx(), size.height)
+                            val barH = (size.height * (0.22f + 0.72f * norm * boost))
+                                .coerceIn(AppSpacing.Micro.toPx(), size.height)
                             val x = i * spacing + (spacing - barWidth) / 2f
                             val y = (size.height - barH) / 2f
                             drawRoundRect(
@@ -677,9 +744,9 @@ fun InAppVoiceRecordingBar(
                         val durationSnapshot = elapsedSeconds
                         stopAudioRecordFn?.invoke()
                         try { recognizerInstance?.stopListening() } catch (_: Throwable) {}
-                        val wavBytes = synchronized(pcmBuffer) { pcmBuffer.toByteArray() }
                         coroutineScope.launch {
                             val savedWavPath = withContext(Dispatchers.IO) {
+                                val wavBytes = synchronized(pcmBuffer) { pcmBuffer.toByteArray() }
                                 savePcmAsWavFile(context, wavBytes, 16000)
                             }
                             onSendVoiceNote(immediateText, durationSnapshot, savedWavPath)
@@ -702,8 +769,8 @@ fun InAppVoiceRecordingBar(
                             }.trim()
                             if (flushed.isNotBlank()) {
                                 val durationSnapshot = elapsedSeconds
-                                val wavBytes = synchronized(pcmBuffer) { pcmBuffer.toByteArray() }
                                 val savedWavPath = withContext(Dispatchers.IO) {
+                                    val wavBytes = synchronized(pcmBuffer) { pcmBuffer.toByteArray() }
                                     savePcmAsWavFile(context, wavBytes, 16000)
                                 }
                                 onSendVoiceNote(flushed, durationSnapshot, savedWavPath)
@@ -720,7 +787,7 @@ fun InAppVoiceRecordingBar(
                 color = primaryColor,
                 shadowElevation = 3.dp,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .emilPressScale(sendInteraction)
                     .semantics {
                         contentDescription = "Invia nota vocale"
@@ -730,9 +797,11 @@ fun InAppVoiceRecordingBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Invia Nota Vocale",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier
+                            .size(20.dp)
+                            .offset(x = 1.dp, y = (-1).dp)
                     )
                 }
             }

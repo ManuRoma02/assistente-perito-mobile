@@ -15,12 +15,25 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -31,6 +44,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,8 +53,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -56,7 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +89,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -81,25 +99,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.assistenteperitomobile.theme.AppSpacing
 import com.example.assistenteperitomobile.theme.LocalPeritoSemanticColors
+import com.example.assistenteperitomobile.theme.opticalTrim
+import com.example.assistenteperitomobile.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private val ScannerDarkSurface = Color(0xFF141110)
-private val ScannerDarkControl = Color(0xFF2B2625)
-private val ScannerDarkPill = Color(0xFF2B2423)
-private val ScannerGoldAccent = Color(0xFFF5D0A9)
-private val ScannerLaserGreen = Color(0xFF34C759)
 
 @Composable
 fun InAppCameraScannerSheet(
@@ -117,16 +130,20 @@ fun InAppCameraScannerSheet(
 
     var selectedScanMode by rememberSaveable { mutableIntStateOf(1) }
     var isBurstMode by rememberSaveable { mutableStateOf(false) }
-    val burstFileList = remember { mutableStateListOf<File>() }
+    var burstFilePaths by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val burstFileList = remember(burstFilePaths) { burstFilePaths.map { File(it) } }
     var flashEnabled by rememberSaveable { mutableStateOf(true) }
-    var shutterFlashAlpha by remember { mutableFloatStateOf(0f) }
+    val shutterFlashAlpha = remember { Animatable(0f) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isSavingBurst by remember { mutableStateOf(false) }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var isScannerDisposed by remember { mutableStateOf(false) }
-    var burstShotCounter by remember { mutableIntStateOf(0) }
+    var burstShotCounter by rememberSaveable { mutableIntStateOf(0) }
     val activeBurstSaveJobs = remember { mutableListOf<Job>() }
     val scope = rememberCoroutineScope()
     var isLowLight by remember { mutableStateOf<Boolean?>(null) }
+    var cameraErrorMessage by remember { mutableStateOf<String?>(null) }
+    var cameraBindTrigger by remember { mutableIntStateOf(0) }
 
     val imageAnalysis = remember {
         ImageAnalysis.Builder()
@@ -145,13 +162,14 @@ fun InAppCameraScannerSheet(
                     val yPlane = imageProxy.planes.firstOrNull()
                     if (yPlane != null) {
                         val buffer = yPlane.buffer
-                        val remaining = buffer.remaining()
-                        if (remaining > 0) {
+                        val startPos = buffer.position()
+                        val limit = buffer.limit()
+                        if (limit > startPos) {
                             var sum = 0L
                             var samples = 0
                             val step = 16
-                            var idx = 0
-                            while (idx < remaining) {
+                            var idx = startPos
+                            while (idx < limit) {
                                 sum += (buffer.get(idx).toInt() and 0xFF)
                                 samples++
                                 idx += step
@@ -177,8 +195,6 @@ fun InAppCameraScannerSheet(
             runCatching { imageAnalysis.clearAnalyzer() }
             runCatching { cameraProviderRef?.unbindAll() }
             cameraProviderRef = null
-            burstFileList.forEach { runCatching { it.delete() } }
-            burstFileList.clear()
         }
     }
 
@@ -216,47 +232,57 @@ fun InAppCameraScannerSheet(
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "scanner_laser_anim")
-    val laserProgress = infiniteTransition.animateFloat(
-        initialValue = 0.12f,
-        targetValue = 0.88f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "laser_y"
-    )
+    val laserProgressValue: Float
+    if (animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "scanner_laser_anim")
+        val animatedLaserProgress by infiniteTransition.animateFloat(
+            initialValue = 0.12f,
+            targetValue = 0.88f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2100, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "laser_y"
+        )
+        laserProgressValue = animatedLaserProgress
+    } else {
+        laserProgressValue = 0.5f
+    }
+
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val viewfinderHeight = (screenHeightDp * 0.38f).dp.coerceIn(240.dp, 360.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(ScannerDarkSurface)
+            .verticalScroll(rememberScrollState())
+            .background(semanticColors.scannerSurface)
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Tight)
             .semantics { testTag = "in_app_camera_scanner_sheet" },
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary
+                    color = semanticColors.scannerControl
                 ) {
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = semanticColors.scannerAccentGold,
                         modifier = Modifier
-                            .padding(8.dp)
+                            .padding(AppSpacing.Tight)
                             .size(18.dp)
                     )
                 }
@@ -280,44 +306,56 @@ fun InAppCameraScannerSheet(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val flashInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         flashEnabled = !flashEnabled
                     },
+                    interactionSource = flashInteraction,
                     shape = RoundedCornerShape(50),
-                    color = if (flashEnabled) ScannerGoldAccent else ScannerDarkControl,
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    color = if (flashEnabled) semanticColors.scannerAccentGold else semanticColors.scannerControl,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .emilPressScale(flashInteraction)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Default.FlashOn,
                             contentDescription = "Flash",
-                            tint = if (flashEnabled) ScannerDarkSurface else Color.White,
-                            modifier = Modifier.size(15.dp)
+                            tint = if (flashEnabled) semanticColors.scannerSurface else Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(Modifier.width(AppSpacing.Micro))
                         Text(
                             text = if (flashEnabled) "Auto" else "Off",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (flashEnabled) ScannerDarkSurface else Color.White,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.labelSmall.opticalTrim(),
+                            color = if (flashEnabled) semanticColors.scannerSurface else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
+                val closeInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        burstFileList.forEach { runCatching { it.delete() } }
+                        burstFilePaths = emptyList()
                         onClose()
                     },
+                    interactionSource = closeInteraction,
                     shape = CircleShape,
-                    color = ScannerDarkControl,
-                    modifier = Modifier.size(48.dp)
+                    color = semanticColors.scannerControl,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .emilPressScale(closeInteraction)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -335,189 +373,302 @@ fun InAppCameraScannerSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(320.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xFF121010))
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(26.dp))
-        ) {
-            if (hasCameraPermission) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        val previewView = PreviewView(ctx).apply {
-                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                        }
-                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                        cameraProviderFuture.addListener({
-                            try {
-                                val cameraProvider = cameraProviderFuture.get()
-                                if (isScannerDisposed) {
-                                    cameraProvider.unbindAll()
-                                    return@addListener
-                                }
-                                cameraProviderRef = cameraProvider
-                                val preview = Preview.Builder().build().also {
-                                    it.surfaceProvider = previewView.surfaceProvider
-                                }
-                                cameraProvider.unbindAll()
-                                try {
-                                    cameraProvider.bindToLifecycle(
-                                        lifecycleOwner,
-                                        CameraSelector.DEFAULT_BACK_CAMERA,
-                                        preview,
-                                        imageCapture,
-                                        imageAnalysis
-                                    )
-                                } catch (_: Throwable) {
-                                    try {
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            imageCapture
-                                        )
-                                    } catch (_: Throwable) {
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_FRONT_CAMERA,
-                                            preview,
-                                            imageCapture
-                                        )
-                                    }
-                                }
-                            } catch (_: Throwable) {}
-                        }, ContextCompat.getMainExecutor(ctx))
-                        previewView
-                    }
+                .height(viewfinderHeight)
+                .heightIn(min = 240.dp, max = 360.dp)
+                .clip(RoundedCornerShape(AppSpacing.Medium))
+                .background(semanticColors.scannerSurface)
+                .border(
+                    1.dp,
+                    semanticColors.scannerAccentGold.copy(alpha = 0.45f),
+                    RoundedCornerShape(AppSpacing.Medium)
                 )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = null,
-                        tint = ScannerGoldAccent,
-                        modifier = Modifier.size(40.dp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Consenti l'accesso alla Fotocamera per inquadrare documenti e rilievi peritali dal vivo",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { camPermLauncher.launch(Manifest.permission.CAMERA) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(50)
+        ) {
+            when {
+                !hasCameraPermission -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(AppSpacing.Medium),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("Attiva Fotocamera Live", color = MaterialTheme.colorScheme.onPrimary)
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            tint = semanticColors.scannerAccentGold,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(Modifier.height(AppSpacing.Tight))
+                        Text(
+                            text = "Consenti l'accesso alla Fotocamera per inquadrare documenti e rilievi peritali dal vivo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(AppSpacing.Default))
+                        Button(
+                            onClick = {
+                                runCatching { camPermLauncher.launch(Manifest.permission.CAMERA) }.onFailure {
+                                    Toast.makeText(context, "Impossibile richiedere il permesso fotocamera", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = semanticColors.scannerAccentGold,
+                                contentColor = semanticColors.scannerSurface
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Attiva Fotocamera Live",
+                                color = semanticColors.scannerSurface,
+                                style = MaterialTheme.typography.labelLarge.opticalTrim()
+                            )
+                        }
+                    }
+                }
+
+                cameraErrorMessage != null -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(AppSpacing.Default),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(AppSpacing.Tight)
+                    ) {
+                        PeritoEmptyErrorState(
+                            icon = Icons.Default.CameraAlt,
+                            title = "Fotocamera non disponibile",
+                            subtitle = cameraErrorMessage.orEmpty(),
+                            isError = true,
+                            actionLabel = "Riprova",
+                            onAction = {
+                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                cameraErrorMessage = null
+                                cameraBindTrigger += 1
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                else -> {
+                    key(cameraBindTrigger) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                val previewView = PreviewView(ctx).apply {
+                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                                }
+                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                                cameraProviderFuture.addListener({
+                                    try {
+                                        val cameraProvider = cameraProviderFuture.get()
+                                        if (isScannerDisposed) {
+                                            cameraProvider.unbindAll()
+                                            return@addListener
+                                        }
+                                        cameraProviderRef = cameraProvider
+                                        val preview = Preview.Builder().build().also {
+                                            it.surfaceProvider = previewView.surfaceProvider
+                                        }
+                                        cameraProvider.unbindAll()
+                                        try {
+                                            cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                                preview,
+                                                imageCapture,
+                                                imageAnalysis
+                                            )
+                                            cameraErrorMessage = null
+                                        } catch (_: Throwable) {
+                                            try {
+                                                cameraProvider.bindToLifecycle(
+                                                    lifecycleOwner,
+                                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                                    preview,
+                                                    imageCapture
+                                                )
+                                                cameraErrorMessage = null
+                                            } catch (_: Throwable) {
+                                                try {
+                                                    cameraProvider.bindToLifecycle(
+                                                        lifecycleOwner,
+                                                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                                                        preview,
+                                                        imageCapture
+                                                    )
+                                                    cameraErrorMessage = null
+                                                } catch (bindError: Throwable) {
+                                                    cameraErrorMessage = bindError.localizedMessage
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?: "Impossibile avviare la fotocamera. Verifica che non sia in uso da un'altra app."
+                                                }
+                                            }
+                                        }
+                                    } catch (providerError: Throwable) {
+                                        cameraErrorMessage = providerError.localizedMessage
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "Servizio fotocamera non disponibile su questo dispositivo."
+                                    }
+                                }, ContextCompat.getMainExecutor(ctx))
+                                previewView
+                            }
+                        )
                     }
                 }
             }
 
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val padX = w * 0.10f
-                val padY = h * 0.14f
-                val cornerLen = 28.dp.toPx()
-                val strokeW = 3.dp.toPx()
-                val bracketColor = ScannerGoldAccent
+            if (hasCameraPermission && cameraErrorMessage == null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val padX = w * 0.10f
+                    val padY = h * 0.14f
+                    val cornerLen = AppSpacing.Medium.toPx()
+                    val strokeW = 3.dp.toPx()
+                    val bracketColor = semanticColors.scannerAccentGold
 
-                drawLine(bracketColor, Offset(padX, padY), Offset(padX + cornerLen, padY), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(padX, padY), Offset(padX, padY + cornerLen), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(w - padX, padY), Offset(w - padX - cornerLen, padY), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(w - padX, padY), Offset(w - padX, padY + cornerLen), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(padX, h - padY), Offset(padX + cornerLen, h - padY), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(padX, h - padY), Offset(padX, h - padY - cornerLen), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(w - padX, h - padY), Offset(w - padX - cornerLen, h - padY), strokeW, StrokeCap.Round)
-                drawLine(bracketColor, Offset(w - padX, h - padY), Offset(w - padX, h - padY - cornerLen), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(padX, padY), Offset(padX + cornerLen, padY), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(padX, padY), Offset(padX, padY + cornerLen), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(w - padX, padY), Offset(w - padX - cornerLen, padY), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(w - padX, padY), Offset(w - padX, padY + cornerLen), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(padX, h - padY), Offset(padX + cornerLen, h - padY), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(padX, h - padY), Offset(padX, h - padY - cornerLen), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(w - padX, h - padY), Offset(w - padX - cornerLen, h - padY), strokeW, StrokeCap.Round)
+                    drawLine(bracketColor, Offset(w - padX, h - padY), Offset(w - padX, h - padY - cornerLen), strokeW, StrokeCap.Round)
 
-                val laserY = h * (if (animationsEnabled) laserProgress.value else 0.5f)
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            ScannerLaserGreen.copy(alpha = 0.85f),
-                            ScannerGoldAccent,
-                            ScannerLaserGreen.copy(alpha = 0.85f),
-                            Color.Transparent
-                        )
-                    ),
-                    start = Offset(padX, laserY),
-                    end = Offset(w - padX, laserY),
-                    strokeWidth = 2.2.dp.toPx()
-                )
+                    val laserY = h * laserProgressValue
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                semanticColors.scannerSuccess.copy(alpha = 0.85f),
+                                semanticColors.scannerAccentGold,
+                                semanticColors.scannerSuccess.copy(alpha = 0.85f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(padX, laserY),
+                        end = Offset(w - padX, laserY),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
             }
 
             // Badge Superiore: Modalità Attiva
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color(0xCC191716),
-                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f)),
+            val activeModeIndex = if (isBurstMode) 4 else selectedScanMode
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasCameraPermission && cameraErrorMessage == null,
+                enter = if (animationsEnabled) {
+                    fadeIn(PeritoMotionTokens.gentleFade) +
+                        scaleIn(initialScale = 0.94f, animationSpec = PeritoMotionTokens.snappySpring)
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) fadeOut(PeritoMotionTokens.gentleFade) else ExitTransition.None,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp, start = 12.dp, end = 12.dp)
+                    .padding(top = AppSpacing.Tight, start = AppSpacing.Tight, end = AppSpacing.Tight)
             ) {
-                Text(
-                    text = if (isBurstMode) {
-                        "⚡ Raffica Rilievi: scatta a ripetizione, poi premi 'Salva Raffica'"
-                    } else when (selectedScanMode) {
-                        1 -> "📐 Inquadra Atto / Verbale CTU (OCR Automatico)"
-                        2 -> "🔍 Inquadra Danno / Infiltrazione / Rilievo"
-                        else -> "📐 Inquadra Planimetria / Computo Metrico"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ScannerGoldAccent,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = semanticColors.scannerSurface.copy(alpha = 0.84f),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    AnimatedContent(
+                        targetState = activeModeIndex,
+                        transitionSpec = {
+                            if (!animationsEnabled) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                val forward = targetState > initialState
+                                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                                    durationMillis = PeritoMotionTokens.DIRECTIONAL_SLIDE_MS,
+                                    easing = PeritoMotionTokens.DirectionalSlideEasing
+                                )
+                                (slideInHorizontally(animationSpec = slideSpec) { fullWidth ->
+                                    if (forward) fullWidth else -fullWidth
+                                } + fadeIn(PeritoMotionTokens.gentleFade)) togetherWith
+                                    (slideOutHorizontally(animationSpec = slideSpec) { fullWidth ->
+                                        if (forward) -fullWidth else fullWidth
+                                    } + fadeOut(PeritoMotionTokens.gentleFade))
+                            }
+                        },
+                        label = "scanner_mode_badge_slide"
+                    ) { mode ->
+                        Text(
+                            text = when (mode) {
+                                4 -> "⚡ Raffica Rilievi: scatta a ripetizione, poi premi “Salva Raffica”"
+                                1 -> "📐 Inquadra Atto / Verbale CTU (OCR Automatico)"
+                                2 -> "🔍 Inquadra Danno / Infiltrazione / Rilievo"
+                                else -> "📐 Inquadra Planimetria / Computo Metrico"
+                            },
+                            style = MaterialTheme.typography.labelSmall.opticalTrim(),
+                            color = semanticColors.scannerAccentGold,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Micro)
+                        )
+                    }
+                }
             }
 
             // Badge Inferiore Readiness Luminanza (ImageAnalysis)
-            isLowLight?.let { lowLight ->
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasCameraPermission && cameraErrorMessage == null && isLowLight != null,
+                enter = if (animationsEnabled) {
+                    fadeIn(PeritoMotionTokens.gentleFade) +
+                        scaleIn(initialScale = 0.92f, animationSpec = PeritoMotionTokens.snappySpring)
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) fadeOut(PeritoMotionTokens.gentleFade) else ExitTransition.None,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = AppSpacing.Tight)
+                    .semantics { testTag = "scanner_readiness_badge" }
+            ) {
+                val lowLight = isLowLight == true
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color(0xCC191716),
+                    color = semanticColors.scannerSurface.copy(alpha = 0.84f),
                     border = BorderStroke(
                         0.8.dp,
-                        if (lowLight) semanticColors.warning.copy(alpha = 0.75f) else semanticColors.success.copy(alpha = 0.75f)
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .semantics { testTag = "scanner_readiness_badge" }
+                        if (lowLight) {
+                            semanticColors.scannerAccentGold.copy(alpha = 0.75f)
+                        } else {
+                            semanticColors.scannerSuccess.copy(alpha = 0.75f)
+                        }
+                    )
                 ) {
                     Text(
                         text = if (lowLight) "🌙 Luce bassa" else "☀️ Inquadratura nitida",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (lowLight) ScannerGoldAccent else Color(0xFF9DF0B6),
+                        style = MaterialTheme.typography.labelSmall.opticalTrim(),
+                        color = if (lowLight) semanticColors.scannerAccentGold else semanticColors.scannerSuccess,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = AppSpacing.Default, vertical = AppSpacing.Micro)
                     )
                 }
             }
 
-            if (shutterFlashAlpha > 0f) {
+            if (shutterFlashAlpha.value > 0f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.White.copy(alpha = shutterFlashAlpha))
+                        .background(Color.White.copy(alpha = shutterFlashAlpha.value))
                 )
             }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.Tight)
         ) {
             ScannerModePill(
                 label = "⚖️ Verbale",
@@ -563,31 +714,47 @@ fun InAppCameraScannerSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = AppSpacing.Tight),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val galleryInteraction = remember { MutableInteractionSource() }
             OutlinedButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                     onPickFromGallery()
                 },
+                interactionSource = galleryInteraction,
                 shape = RoundedCornerShape(50),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .emilPressScale(galleryInteraction)
             ) {
-                Text("🖼️ Galleria", color = Color.White, fontSize = 12.sp)
+                Text(
+                    text = "🖼️ Galleria",
+                    style = MaterialTheme.typography.labelMedium.opticalTrim(),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             val shutterInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = {
-                    if (isCapturing) return@Surface
+                    if (isCapturing || cameraErrorMessage != null) return@Surface
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                     scope.launch {
-                        shutterFlashAlpha = 0.85f
-                        delay(110L)
-                        shutterFlashAlpha = 0f
+                        if (animationsEnabled) {
+                            shutterFlashAlpha.snapTo(0.85f)
+                            shutterFlashAlpha.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                            )
+                        } else {
+                            shutterFlashAlpha.snapTo(0f)
+                        }
                     }
                     if (hasCameraPermission) {
                         isCapturing = true
@@ -601,17 +768,19 @@ fun InAppCameraScannerSheet(
                                             val rotation = image.imageInfo.rotationDegrees
                                             if (rotation != 0) {
                                                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                                                val rotated = Bitmap.createBitmap(
-                                                    rawBitmap,
-                                                    0,
-                                                    0,
-                                                    rawBitmap.width,
-                                                    rawBitmap.height,
-                                                    matrix,
-                                                    true
-                                                )
-                                                rawBitmap.recycle()
-                                                rotated
+                                                try {
+                                                    Bitmap.createBitmap(
+                                                        rawBitmap,
+                                                        0,
+                                                        0,
+                                                        rawBitmap.width,
+                                                        rawBitmap.height,
+                                                        matrix,
+                                                        true
+                                                    )
+                                                } finally {
+                                                    runCatching { rawBitmap.recycle() }
+                                                }
                                             } else {
                                                 rawBitmap
                                             }
@@ -638,8 +807,8 @@ fun InAppCameraScannerSheet(
                                                             if (isScannerDisposed) {
                                                                 runCatching { burstFile.delete() }
                                                             } else {
-                                                                burstFileList.add(burstFile)
-                                                                Toast.makeText(context, "📸 Foto #${burstFileList.size} acquisita!", Toast.LENGTH_SHORT).show()
+                                                                burstFilePaths = burstFilePaths + burstFile.absolutePath
+                                                                Toast.makeText(context, "📸 Foto #${burstFilePaths.size} acquisita!", Toast.LENGTH_SHORT).show()
                                                             }
                                                         }
                                                     } catch (_: Throwable) {
@@ -659,11 +828,13 @@ fun InAppCameraScannerSheet(
                                                 onCaptureRealBitmap(finalBitmap, selectedScanMode)
                                             }
                                         }
-                                    } catch (_: Throwable) {
+                                    } catch (captureError: Throwable) {
                                         runCatching { image.close() }
                                         scope.launch(Dispatchers.Main) {
                                             isCapturing = false
-                                            Toast.makeText(context, "Errore scatto fotocamera", Toast.LENGTH_SHORT).show()
+                                            cameraErrorMessage = captureError.localizedMessage
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: "Errore durante lo scatto della fotocamera."
                                         }
                                     }
                                 }
@@ -671,13 +842,17 @@ fun InAppCameraScannerSheet(
                                 override fun onError(exception: ImageCaptureException) {
                                     scope.launch(Dispatchers.Main) {
                                         isCapturing = false
-                                        Toast.makeText(context, "Impossibile acquisire la foto", Toast.LENGTH_SHORT).show()
+                                        cameraErrorMessage = exception.localizedMessage
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "Impossibile acquisire la foto dalla fotocamera."
                                     }
                                 }
                             }
                         )
                     } else {
-                        camPermLauncher.launch(Manifest.permission.CAMERA)
+                        runCatching { camPermLauncher.launch(Manifest.permission.CAMERA) }.onFailure {
+                            Toast.makeText(context, "Impossibile richiedere il permesso fotocamera", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 interactionSource = shutterInteraction,
@@ -685,8 +860,8 @@ fun InAppCameraScannerSheet(
                 color = Color.Transparent,
                 border = BorderStroke(4.dp, Color.White),
                 modifier = Modifier
-                    .size(74.dp)
-                    .emilPressScale(shutterInteraction, pressedScale = 0.90f)
+                    .size(72.dp)
+                    .emilPressScale(shutterInteraction, pressedScale = PeritoMotionTokens.PRESS_SCALE)
                     .semantics {
                         contentDescription = "Scatta scansione rilievo o documento"
                         testTag = "in_app_camera_shutter_button"
@@ -695,57 +870,88 @@ fun InAppCameraScannerSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(6.dp)
+                        .padding(AppSpacing.Micro)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(semanticColors.scannerAccentGold),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = semanticColors.scannerSurface,
                         modifier = Modifier.size(26.dp)
                     )
                 }
             }
 
+            val systemCamInteraction = remember { MutableInteractionSource() }
             OutlinedButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                     onOpenSystemCamera()
                 },
+                interactionSource = systemCamInteraction,
                 shape = RoundedCornerShape(50),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .emilPressScale(systemCamInteraction)
             ) {
-                Text("📷 Sistema", color = Color.White, fontSize = 12.sp)
+                Text(
+                    text = "📷 Sistema",
+                    style = MaterialTheme.typography.labelMedium.opticalTrim(),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
-        if (isBurstMode && burstFileList.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = isBurstMode && burstFileList.isNotEmpty(),
+            enter = if (animationsEnabled) {
+                fadeIn(PeritoMotionTokens.gentleFade) +
+                    scaleIn(initialScale = 0.96f, animationSpec = PeritoMotionTokens.snappySpring)
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animationsEnabled) fadeOut(PeritoMotionTokens.gentleFade) else ExitTransition.None
+        ) {
             Button(
                 onClick = {
+                    if (isSavingBurst) return@Button
+                    isSavingBurst = true
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                     scope.launch {
-                        activeBurstSaveJobs.toList().joinAll()
-                        val batch = burstFileList.toList()
-                        burstFileList.clear()
-                        if (batch.isNotEmpty()) {
-                            onCaptureBurstFiles?.invoke(batch)
+                        try {
+                            activeBurstSaveJobs.toList().joinAll()
+                            val batch = burstFileList
+                            burstFilePaths = emptyList()
+                            if (batch.isNotEmpty()) {
+                                onCaptureBurstFiles?.invoke(batch)
+                            }
+                        } finally {
+                            isSavingBurst = false
                         }
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(14.dp),
+                enabled = !isSavingBurst && !isCapturing,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = semanticColors.scannerAccentGold,
+                    contentColor = semanticColors.scannerSurface
+                ),
+                shape = RoundedCornerShape(AppSpacing.Default),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
             ) {
                 Text(
                     text = "📁 Salva Raffica (${burstFileList.size} foto) nel Fascicolo",
+                    style = MaterialTheme.typography.labelLarge.tabular().opticalTrim(),
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = 13.5.sp
+                    color = semanticColors.scannerSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -759,18 +965,29 @@ private fun ScannerModePill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val semanticColors = LocalPeritoSemanticColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(50),
-        color = if (selected) MaterialTheme.colorScheme.primary else ScannerDarkPill,
-        border = BorderStroke(1.dp, if (selected) ScannerGoldAccent else Color.White.copy(alpha = 0.12f)),
-        modifier = modifier.heightIn(min = 44.dp)
+        color = if (selected) semanticColors.scannerAccentGold else semanticColors.scannerControl,
+        border = BorderStroke(
+            1.dp,
+            if (selected) semanticColors.scannerAccentGold else Color.White.copy(alpha = 0.16f)
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .emilPressScale(interactionSource)
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = AppSpacing.Tight, vertical = AppSpacing.Micro)
+        ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall.tabular().opticalTrim(),
+                color = if (selected) semanticColors.scannerSurface else Color.White.copy(alpha = 0.90f),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
